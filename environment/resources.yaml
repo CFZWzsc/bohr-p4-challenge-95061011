@@ -1,67 +1,72 @@
-# Resource entry point for the evaluator.
-# All paths are relative to the directory that contains SKILL.md.
+# Evaluator resource manifest for DuoWen Multi-Paper Comparability Workbench.
+# Every path is relative to the package root containing SKILL.md.
 skill:
-  name: bohr-reading
-  version: 1.0.0
+  name: duowen-comparability-synthesizer
+  version: 2.1.0
   entry: SKILL.md
   license: MIT
+  language: zh-CN
 
 runtime:
   python: ">=3.10"
-  notes: "Standard library only. No third-party package is required: the bundled scripts parse PDF text layers with a dependency-free parser and fall back to reporting an honest status when no text layer exists."
-  optional_packages: []
+  bytecode_disabled: true
+  offline_deterministic: true
+  notes: >
+    Runs with Python 3.10+ standard library alone. Optional document readers
+    (fitz/PyMuPDF, pypdf, python-docx, openpyxl, lxml) are strictly wrapped in
+    try/except ImportError with pure-stdlib fallbacks.
+  optional_packages:
+    - pymupdf
+    - pypdf
+    - python-docx
+    - openpyxl
+    - lxml
 
 bundled:
   scripts:
-    - scripts/sk_entry.py
-    - scripts/sk_base.py
-    - scripts/topic.py
-    - scripts/artifacts.py
-    - scripts/pptxgen.py
-    - scripts/specialize.py
-    - scripts/sk_selftest.py
+    - scripts/run_skill.py
+    - scripts/duowen_gate/__init__.py
+    - scripts/duowen_gate/protocol_types.py
+    - scripts/duowen_gate/corpus_harvester.py
+    - scripts/duowen_gate/equivalence_partitioner.py
+    - scripts/duowen_gate/deliverable_weaver.py
+    - scripts/duowen_gate/selftest_suite.py
   assets:
-    - assets/result-schema.md
-    - assets/contract-aliases.json
-    - assets/policy.json
+    - assets/field_taxonomy.json
+    - assets/report_outline_zh.md
   references:
-    - references/evidence-discipline.md
-    - references/contract-handling.md
-    - references/two-phase-workflow.md
-    - references/failure-modes.md
-    - references/artifact-pipeline.md
-  examples:
-    - examples/demo-case
-    - examples/quickstart.md
+    - references/equivalence_precheck_rules.md
+    - references/provenance_and_contract.md
+  samples:
+    - samples/hetero_bench_case/case.json
+    - samples/hetero_bench_case/task.md
+    - samples/hetero_bench_case/comparison-workorder.json
+    - samples/hetero_bench_case/study_01_cu2o_foam_no3.md
+    - samples/hetero_bench_case/study_02_pd_cu2o_foam_no3.md
+    - samples/hetero_bench_case/study_03_cu2o_textile_brine_no2.md
+    - samples/hetero_bench_case/study_04_fe_nc_flow_yield_unreported.md
 
 io:
-  input: /input
-  work: /app/work
-  output: /app/output
-  required_output_files:
+  input_dir: /input
+  work_dir: /app/work
+  output_dir: /app/output
+  entry_cli: scripts/run_skill.py
+  stage1_command: "python3 -B /skills/weekly-skill/scripts/run_skill.py precheck --input /input --work /app/work --output /app/output"
+  stage3_command: "python3 -B /skills/weekly-skill/scripts/run_skill.py finalize --input /input --work /app/work --output /app/output --autofix"
+  selftest_command: "python3 -B /skills/weekly-skill/scripts/run_skill.py --selftest"
+  produced_deliverables:
     - result.json
-  review_artefacts:
-    - run-review.md
-  produced_artifacts:
-    - result.json
-    - run-review.md
+    - synthesis-report.md
+    - comparison-matrix.csv
+    - comparability-audit.json
+    - evidence-cards.json
     - anomaly-report.json
-  entry_script: scripts/sk_entry.py
-  entry_url: skill://scripts/sk_entry.py
-  # 两阶段工作流：脚本取证 → 执行 Agent 判断 → 脚本校验合并。
-  # work_files 由脚本产出或读取，output_files 由执行 Agent 落盘。
-  work_files:
-    - agent_tasks.json
-    - agent_judgement.json
-  workflow:
-    phases: 2
-    stage_1: scripts/sk_entry.py writes /app/output/result.json and /app/work/agent_tasks.json
-    stage_2: the executing agent writes /app/work/agent_judgement.json, then re-runs scripts/sk_entry.py
-    merge_gate: every evidence quote in the judgement file is verified verbatim against the material before it is accepted
+    - run-review.md
 
 constraints:
-  text_files_max: 50
-  per_file_bytes_max: 512000
-  total_bytes_max: 2097152
+  max_text_files: 50
+  max_single_file_bytes: 512000
+  max_package_bytes: 2097152
+  result_json_max_bytes: 22528
   symlinks: false
-  prepared_answers: false
+  prepared_formal_answers: false

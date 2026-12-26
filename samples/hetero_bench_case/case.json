@@ -1,0 +1,22 @@
+{
+  "case_id": "SYNTH-NO3RR-BENCH-2026",
+  "task_instruction": "读取 /input/comparison-workorder.json 与全部 4 篇合成电催化含氮氧阴离子还原论文，构建带精确 source_document_id、paragraph_id 与逐字原文短引的七大共同字段对比矩阵；在任何定量综合前执行 task、metric、units、material、pollutant、budget、dataset 与 protocol 等价性预检，仅在严格可比子集内开展受控定量对比，严禁跨异质电解液/废水数据集、不同目标反应物（NO3- vs NO2-）、不同反应器协议或不等价指标单位（% vs ug h^-1 mg_cat^-1）做数值合并，完整保留不可比研究与未报告字段（绝不补零），输出中文对照整合报告与契约齐全的 result.json。",
+  "output_contract": {
+    "case_id": {"type": "string"},
+    "status": {
+      "type": "string",
+      "enum": ["answered", "partial", "insufficient_evidence", "input_error"]
+    },
+    "summary": {"type": "string"},
+    "comparison_matrix": {"type": "array"},
+    "comparability_audit": {"type": "object"},
+    "comparable_subsets": {"type": "array"},
+    "noncomparable_studies": {"type": "array"},
+    "conflict_explanations": {"type": "array"},
+    "evidence_cards": {"type": "array"},
+    "unreported_fields": {"type": "array"},
+    "uncertainties": {"type": "array"},
+    "processing_errors": {"type": "array"},
+    "synthesis_report": {"type": "path", "value": "synthesis-report.md"}
+  }
+}

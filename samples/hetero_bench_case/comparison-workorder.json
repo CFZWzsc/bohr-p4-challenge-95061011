@@ -1,0 +1,42 @@
+{
+  "case_id": "SYNTH-NO3RR-BENCH-2026",
+  "research_question": "对比四篇电催化含氮氧阴离子还原产氨研究的性能与工程局限：预先执行单位、反应器协议、电解液基质/数据集、目标物种与实验预算等价性检验，严格隔离可比子集与异质不可比研究，杜绝跨异质数据集或跨量纲池化。",
+  "comparability_axes": [
+    "task",
+    "metric",
+    "units",
+    "material",
+    "pollutant",
+    "budget",
+    "dataset",
+    "protocol"
+  ],
+  "pooling_policy": "forbid_heterogeneous_dataset_protocol_unit_pooling",
+  "common_fields": [
+    "study_object",
+    "target_or_dataset",
+    "sample_and_split",
+    "method_protocol",
+    "conditions_budget",
+    "metric_units",
+    "finding_limitations"
+  ],
+  "documents": [
+    {
+      "source_document_id": "NO3-SYN-01",
+      "filename": "study_01_cu2o_foam_no3.md"
+    },
+    {
+      "source_document_id": "NO3-SYN-02",
+      "filename": "study_02_pd_cu2o_foam_no3.md"
+    },
+    {
+      "source_document_id": "NO3-SYN-03",
+      "filename": "study_03_cu2o_textile_brine_no2.md"
+    },
+    {
+      "source_document_id": "NO3-SYN-04",
+      "filename": "study_04_fe_nc_flow_yield_unreported.md"
+    }
+  ]
+}
