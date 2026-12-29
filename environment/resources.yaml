@@ -1,72 +1,51 @@
-# Evaluator resource manifest for DuoWen Multi-Paper Comparability Workbench.
-# Every path is relative to the package root containing SKILL.md.
 skill:
-  name: duowen-comparability-synthesizer
+  name: multidoc-synthesis-matrix
   version: 2.1.0
   entry: SKILL.md
+  track: reading
   license: MIT
-  language: zh-CN
 
 runtime:
   python: ">=3.10"
-  bytecode_disabled: true
-  offline_deterministic: true
-  notes: >
-    Runs with Python 3.10+ standard library alone. Optional document readers
-    (fitz/PyMuPDF, pypdf, python-docx, openpyxl, lxml) are strictly wrapped in
-    try/except ImportError with pure-stdlib fallbacks.
+  offline: true
+  required_dependencies: []
   optional_packages:
-    - pymupdf
-    - pypdf
-    - python-docx
-    - openpyxl
-    - lxml
+    - PyMuPDF (fitz) — optional PDF text extraction, guarded with pure-stdlib fallback
+    - pypdf — optional PDF text fallback, guarded
+    - pdfplumber — optional PDF layout fallback, guarded
+    - python-docx — optional DOCX text reader, guarded
+    - openpyxl — optional XLSX sheet reader, guarded
 
 bundled:
   scripts:
-    - scripts/run_skill.py
-    - scripts/duowen_gate/__init__.py
-    - scripts/duowen_gate/protocol_types.py
-    - scripts/duowen_gate/corpus_harvester.py
-    - scripts/duowen_gate/equivalence_partitioner.py
-    - scripts/duowen_gate/deliverable_weaver.py
-    - scripts/duowen_gate/selftest_suite.py
-  assets:
-    - assets/field_taxonomy.json
-    - assets/report_outline_zh.md
+    - scripts/run_skill_safe.py
+    - scripts/doc_synthesis_lab/__init__.py
+    - scripts/doc_synthesis_lab/schema_models.py
+    - scripts/doc_synthesis_lab/corpus_loader.py
+    - scripts/doc_synthesis_lab/matrix_comparator.py
+    - scripts/doc_synthesis_lab/synthesis_packager.py
   references:
-    - references/equivalence_precheck_rules.md
-    - references/provenance_and_contract.md
-  samples:
-    - samples/hetero_bench_case/case.json
-    - samples/hetero_bench_case/task.md
-    - samples/hetero_bench_case/comparison-workorder.json
-    - samples/hetero_bench_case/study_01_cu2o_foam_no3.md
-    - samples/hetero_bench_case/study_02_pd_cu2o_foam_no3.md
-    - samples/hetero_bench_case/study_03_cu2o_textile_brine_no2.md
-    - samples/hetero_bench_case/study_04_fe_nc_flow_yield_unreported.md
+    - references/field-schema-and-axes.md
+    - references/conflict-and-boundary-rules.md
+  examples:
+    - examples/demo-case/case.json
+    - examples/demo-case/comparison-workorder.json
+    - examples/demo-case/study_alpha_llzo.md
+    - examples/demo-case/study_beta_latp.md
+    - examples/demo-case/task.md
 
 io:
-  input_dir: /input
-  work_dir: /app/work
-  output_dir: /app/output
-  entry_cli: scripts/run_skill.py
-  stage1_command: "python3 -B /skills/weekly-skill/scripts/run_skill.py precheck --input /input --work /app/work --output /app/output"
-  stage3_command: "python3 -B /skills/weekly-skill/scripts/run_skill.py finalize --input /input --work /app/work --output /app/output --autofix"
-  selftest_command: "python3 -B /skills/weekly-skill/scripts/run_skill.py --selftest"
-  produced_deliverables:
+  input: /input
+  work: /app/work
+  output: /app/output
+  entry_cli: scripts/run_skill_safe.py
+  selftest_cmd: "python3 -B scripts/run_skill_safe.py --selftest"
+  deliverables:
     - result.json
-    - synthesis-report.md
-    - comparison-matrix.csv
+    - comparison-matrix.json
+    - comparison-matrix.md
     - comparability-audit.json
     - evidence-cards.json
+    - conflict-analysis.json
+    - synthesis-report.md
     - anomaly-report.json
-    - run-review.md
-
-constraints:
-  max_text_files: 50
-  max_single_file_bytes: 512000
-  max_package_bytes: 2097152
-  result_json_max_bytes: 22528
-  symlinks: false
-  prepared_formal_answers: false

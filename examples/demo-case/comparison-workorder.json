@@ -1,0 +1,22 @@
+{
+  "case_id": "DEMO-SSE-COMPARE-01",
+  "question": "Can LLZO-PEO and LATP-PVDF solid-state electrolyte studies be quantitatively pooled on room-temperature ionic transport performance?",
+  "comparability_axes": [
+    "task",
+    "metric",
+    "units",
+    "material",
+    "pollutant",
+    "budget"
+  ],
+  "documents": [
+    {
+      "source_document_id": "SSE-LLZO-2025A",
+      "filename": "study_alpha_llzo.md"
+    },
+    {
+      "source_document_id": "SSE-LATP-2025B",
+      "filename": "study_beta_latp.md"
+    }
+  ]
+}

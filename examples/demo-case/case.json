@@ -1,0 +1,20 @@
+{
+  "case_id": "DEMO-SSE-COMPARE-01",
+  "task_instruction": "Compare study_alpha_llzo.md and study_beta_latp.md across the 7 common fields, run the 6-axis comparability precheck, block cross-metric and cross-temperature pooling, and preserve all unreported fields as null with verbatim anchors.",
+  "output_contract": {
+    "comparison_matrix": {
+      "type": "path"
+    },
+    "comparability_audit": {
+      "type": "path"
+    },
+    "evidence_cards": {
+      "type": "path"
+    },
+    "synthesis_report": {
+      "type": "path"
+    },
+    "conflict_analysis": "Structured attribution of metric, unit, material and operating-temperature divergences",
+    "uncertainties": "All unreported fields and comparability blocks retained without zero-filling"
+  }
+}
