@@ -1,26 +1,43 @@
-# 作品提交说明：多文献协同对照与可比性门禁引擎
+# 提交说明：多文献协同对照、六轴可比性门禁与可复核整合引擎
 
-## 一、好任务：直击跨论文综合中的“伪可比”陷阱
+## 好任务
 
-科研人员在研读同一主题的多篇论文时，真正耗费精力且极易出错的并不是逐篇写摘要，而是把口径各异的文献放到同一张坐标纸上核查：不同研究常混用终点百分比与动力学速率常数、更换染料或基准集、省略投加量或平行样次数 `n`，甚至使用无法直接换算的物理单位。若未经前置条件审计就把数字并列排名，整份综述都会得出误导性结论。本题要求构建可复核、可回溯原文位置、能诚实保留缺失与不可比边界的 Agent 技能，具有直接的科研工作流价值。
+科研综述与方案选型里最隐蔽的失真，并非漏读某段文字，而是把口径并不相通的论文数值强行排进同一张对比栏：一篇报告终点百分率，另一篇只给表观速率常数；两项工作更换了目标染料、盐体系、测试温区或基准数据集，甚至省略投加量与平行样次数 `n`。如果不先核验条件可比性就把数值并列汇总，整份跨文结论都会失去复现依据。本作品围绕科研阅读中的“对得齐、填得准、说得清、查得回”四大痛点，构建可离线复跑、逐格可回溯、诚实保留缺失与不可比边界的多文档对照与整合技能。
 
-## 二、好作品：模块化洁净室架构与三步闭环
+## 好作品
 
-本方案采用独立的四模块 Python 架构（`scripts/doc_synthesis_lab/` + 入口 `scripts/run_skill_safe.py`），无强制第三方依赖，纯离线确定性运行：
+本包采用纯标准库零强制依赖的五模块引擎（`scripts/doc_synthesis_lab/` + 入口 `scripts/run_skill_safe.py`），并配套机器可读字段字典、输出政策资产、三份细则手册及合成演示包，形成清晰的两阶段协同闭环：
 
-1. **文献清单与逐字锚点层（`corpus_loader.py`）**：严格遵循 `comparison-workorder.json` 映射官方 `source_document_id`，零臆造编号；支持 Markdown/TXT/CSV/JSON/HTML/TeX 及原生 PDF 解析（优先可选库、内置纯标准库 FlateDecode/BT-ET 兜底并自动识别无文本层扫描件）；内置疑似多版本重复文献检测与 `>= 0.85` 相似度逐字引文校验器。
-2. **七字段抽取与六轴门禁层（`matrix_comparator.py`）**：逐篇抽取研究客体、样本来源、方法配置、实验工况、评价指标、主要结论与局限性七大字段组，强制实施三态分离（`reported` / `not_reported` [`value=null`] / `not_applicable`）；定量汇总前自动审查 `task`、`metric`、`units`、`material`、`pollutant`、`budget` 六轴，划分可汇总等价子集 `comparable_subsets` 与阻断对，并将差异归入五类冲突归因模型。
-3. **无损合并与契约封包层（`synthesis_packager.py`）**：动态适配 `/input/case.json` 的内联型与路径型 `output_contract`，支持通过 `--agent-json` 递归无损深合并 Agent 深度研读结果（绝不覆盖嵌套字典，虚构引文显式拒收），同步导出对比矩阵、可比性审计、证据卡片、综合报告与异常清单，并将主交付 `result.json` 稳定压缩在 20 KB 以内、终端输出控制在 2 KB 以内。
+- **全格式语料与锚点摄取（`corpus_loader.py`）**：递归扫描输入目录，兼容 Markdown、TXT、PDF（四级降级链：静默 PyMuPDF → pypdf → pdfplumber → 纯标准库 FlateDecode/BT-ET，并识别扫描件与加密文件）、CSV/TSV、JSON/JSONL、XML、HTML、TeX、BibTeX/RIS、DOCX/XLSX（含纯标准库压缩包 XML 兜底）；严格按 `comparison-workorder.json` 多种别名绑定官方 `source_document_id`，自动警报多版本重复文献，并提供 `>= 0.85` 逐字原句吸附核验器。
+- **七字段三态抽取与六轴门禁（`matrix_comparator.py`）**：逐篇抽取研究客体、样本来源、方法设置、实验工况、评价指标、主要结论与局限性七大字段组，强制区分 `reported`、`not_reported`（`value=null`，杜绝补零）与 `not_applicable`；定量整合前审查 `task`、`metric`、`units`、`material`、`pollutant`、`budget` 六轴，划分可汇总等价子集 `comparable_subsets`、生成逐篇纳入/排除登记表 `pooling_inclusion_exclusion`，并将差异归入五类冲突归因模型。
+- **表格定位、目标字段与覆盖审计（`table_and_field_auditor.py`）**：提取 Markdown 管道表与 CSV/TSV 表格的精确行列号坐标，同步支持 `/input/target-fields.json` 与工单自定义字段的逐项抽取，自动检出同表冲突与正文-表格数值分歧，输出真实阅读覆盖度 `coverage`、须守恒锚点集与独立结构自检器。
+- **多形态契约路由与紧凑封包（`synthesis_packager.py`）**：统一适配扁平字典、路径对象、JSON Schema `properties` 及数组形态 `output_contract`，在 `result.json` 字节 0 优先排布契约键；支持通过 `--agent-json` 递归无损合入 Agent 领域研判、拦截非法跨异质合并并同步更新 `anomaly-report.json` 计数，同时写出 `comparison-matrix.{json,md,csv}`、`comparability-audit.json`、`evidence-cards.json`、`conflict-analysis.json`、`synthesis-report.md`、`run-review.md` 与 `anomaly-report.json`，并将主结果稳定压缩在 19.5 KB 以内。
 
-**调用方式**：
-- 阶段一预检：`python3 -B scripts/run_skill_safe.py --input <输入目录> --work <工作目录> --out <输出目录>`
-- 阶段二无损合并：`python3 -B scripts/run_skill_safe.py --input <输入目录> --work <工作目录> --out <输出目录> --agent-json <判断文件>`
-- 离线五场景自检：`python3 -B scripts/run_skill_safe.py --selftest`
+**使用方式**：
+1. 预检取证：`python3 -B scripts/run_skill_safe.py --input /input --work /app/work --out /app/output`
+2. 审阅速查单 `/app/work/stage_brief.md` 与 `agent_tasks.json` 后撰写 `/app/work/agent_synthesis.json`
+3. 校验合并：`python3 -B scripts/run_skill_safe.py --input /input --work /app/work --out /app/output --agent-json /app/work/agent_synthesis.json`
+4. 离线自检：`python3 -B scripts/run_skill_safe.py --selftest`
 
-## 三、好效果：离线对照验证与工程可靠性
+## 好效果
 
-在多组合成多文献案例（含固态锂电池复合电解质跨温区/跨量纲对照示例 `examples/demo-case/`、光催化不同染料与动力学口径对照案例，以及缺失输入、空契约、单篇拒答等边界测试）上验证如下：
+所有正式案例由平台在隔离环境中统一对比基础 Agent 与加载技能的 Agent，本说明不臆造任何基准分值。离线自检与多场景合成验证确认了四项可核查能力：
 
-- **可比性阻断准确**：准确拦截跨染料（MB vs RhB）、跨电解质体系（LLZO vs LATP）及跨指标口径（`%` vs `min^-1`、`S/cm` vs `ohm·cm^2`）的非法合并，无误合并。
-- **三态诚实率 100%**：显式未报告与隐式缺失条件统一保留为 `reporting_state="not_reported"` 且 `value=null`，零出现以 `0` 填充缺失项的错误。
-- **低轮次高效收敛**：阶段一生成的 `<= 6 KB` `stage_brief.md` 一次性呈现精确文档标识、段落锚点与六轴预检结果，配合无损 `--agent-json` 合并和 20 KB 体积护栏，帮助 Agent 在 4–6 轮内稳定交付全契约、可逐格回溯的比较结果。
+- **异质合并硬阻断**：在固态电解质（LLZO-PEO `S/cm` @ 25°C vs LATP-PVDF `ohm·cm^2` @ 60°C）与光催化跨染料（MB `%` vs RhB `min^-1`）合成样例中，100% 准确阻断跨口径、跨底物与跨温区合并，且当 Agent 判断文件试图强行合并不可比论文对时自动触发 `illegal_pooling_blocked` 告警。
+- **三态诚实与表格交叉核验**：显式省略和隐式缺失条件均以 `not_reported` + `value=null` 保留，零误填 `0`；正文与表格数值冲突在 `anomaly-report.json` 中自动留痕并带单元格坐标。
+- **高密度低轮次闭环**：`<= 6 KB` 速查单与 `agent_tasks.json` 将精确官方 ID、段落号与六轴预检一次性递交 Agent，配合词边界 19.5 KB 封包护栏（已通过 18 篇大语料内联契约压测）与四态容错（缺失/空输入/单篇拒答/扫描件 PDF 均退出码 `0`），显著降低返工与超预算风险。
+
+---
+
+## 提交包结构清单
+
+| 路径 | 职责 |
+|---|---|
+| `SKILL.md` | 技能操作指南：触发边界、运行时契约路由表、四轮工作流、七字段/六轴/冲突规则、质量闸门与异常处置矩阵 |
+| `scripts/run_skill_safe.py` | 确定性主入口与多场景离线 `--selftest` |
+| `scripts/doc_synthesis_lab/` | 五个洁净室核心模块（`schema_models` / `corpus_loader` / `matrix_comparator` / `table_and_field_auditor` / `synthesis_packager`） |
+| `assets/` | 机器可读 `field-dictionary.json` 与 `output-policy.json` |
+| `references/` | 字段与六轴细则、冲突与异常手册、契约与工作流规范 |
+| `examples/` | 合成演示包 `demo-case/`（含 `agent_synthesis.example.json`）及 `quickstart.md` |
+| `environment/resources.yaml` | 运行环境、依赖回退链与交付物清单 |
+| `LICENSE` | MIT 开源许可协议 |

@@ -60,6 +60,44 @@ class RunStatus(str, Enum):
     INPUT_ERROR = "input_error"
 
 
+VALID_STATUS_STRINGS: frozenset[str] = frozenset(s.value for s in RunStatus)
+
+_STATUS_ALIAS_MAP: dict[str, RunStatus] = {
+    "answered": RunStatus.ANSWERED,
+    "complete": RunStatus.ANSWERED,
+    "completed": RunStatus.ANSWERED,
+    "ok": RunStatus.ANSWERED,
+    "success": RunStatus.ANSWERED,
+    "partial": RunStatus.PARTIAL,
+    "incomplete": RunStatus.PARTIAL,
+    "degraded": RunStatus.PARTIAL,
+    "skipped": RunStatus.PARTIAL,
+    "insufficient_evidence": RunStatus.INSUFFICIENT_EVIDENCE,
+    "unsupported": RunStatus.INSUFFICIENT_EVIDENCE,
+    "unanswered": RunStatus.INSUFFICIENT_EVIDENCE,
+    "not_reported": RunStatus.INSUFFICIENT_EVIDENCE,
+    "not_found": RunStatus.INSUFFICIENT_EVIDENCE,
+    "unknown": RunStatus.INSUFFICIENT_EVIDENCE,
+    "input_error": RunStatus.INPUT_ERROR,
+    "error": RunStatus.INPUT_ERROR,
+    "failed": RunStatus.INPUT_ERROR,
+    "failure": RunStatus.INPUT_ERROR,
+}
+
+
+def normalize_run_status(raw: Any) -> tuple[RunStatus, str | None]:
+    """Coerce any status value onto the strict 4-value contract vocabulary."""
+    if isinstance(raw, RunStatus):
+        return raw, None
+    token = str(raw or "").strip()
+    if token in VALID_STATUS_STRINGS:
+        return RunStatus(token), None
+    mapped = _STATUS_ALIAS_MAP.get(token.lower())
+    if mapped is not None:
+        return mapped, f"status '{token}' normalized to contract enum '{mapped.value}'"
+    return RunStatus.PARTIAL, f"unrecognized status '{token}' normalized to 'partial'"
+
+
 @dataclass(frozen=True, slots=True)
 class FieldDefinition:
     key: str
@@ -269,6 +307,26 @@ class PairAudit:
 
 
 @dataclass(slots=True)
+class PoolingRegistryEntry:
+    source_document_id: str
+    disposition: str
+    subset_id: str | None
+    blocking_axes: list[str]
+    caution_axes: list[str]
+    rationale: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_document_id": self.source_document_id,
+            "disposition": self.disposition,
+            "subset_id": self.subset_id,
+            "blocking_axes": list(self.blocking_axes),
+            "caution_axes": list(self.caution_axes),
+            "rationale": self.rationale,
+        }
+
+
+@dataclass(slots=True)
 class ConflictItem:
     conflict_id: str
     documents: list[str]
@@ -312,6 +370,83 @@ class EvidenceCardItem:
             "reporting_gaps": list(self.reporting_gaps),
             "anchors": [a.to_dict(quote_cap=quote_cap) for a in self.anchors[:3]],
         }
+
+
+@dataclass(slots=True)
+class TableRowRecord:
+    row_index: int
+    cells: list[str]
+    raw_line: str
+    line_start: int
+    paragraph_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "row_index": self.row_index,
+            "cells": list(self.cells),
+            "line_start": self.line_start,
+            "paragraph_id": self.paragraph_id,
+        }
+
+
+@dataclass(slots=True)
+class ExtractedTable:
+    table_id: str
+    source_document_id: str
+    kind: str
+    caption: str
+    header: list[str]
+    rows: list[TableRowRecord]
+    line_start: int
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        return {
+            "table_id": self.table_id,
+            "source_document_id": self.source_document_id,
+            "kind": self.kind,
+            "caption": cut_word_boundary(self.caption, 140),
+            "header": list(self.header),
+            "row_count": len(self.rows),
+            "line_start": self.line_start,
+        }
+
+
+@dataclass(slots=True)
+class CustomFieldRecord:
+    field_id: str
+    requested: str
+    field_status: str
+    answer_status: str
+    value: Any
+    unit: str = ""
+    statistic: str = ""
+    condition: str = ""
+    comparator: str = ""
+    source_document_id: str = ""
+    paragraph_id: str = ""
+    verbatim_quote: str = ""
+    location: dict[str, Any] = field(default_factory=dict)
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "field_id": self.field_id,
+            "requested": self.requested,
+            "field_status": self.field_status,
+            "answer_status": self.answer_status,
+            "value": None if self.field_status == "not_reported" else self.value,
+            "unit": self.unit,
+            "statistic": self.statistic,
+            "condition": self.condition,
+            "comparator": self.comparator,
+            "source_document_id": self.source_document_id,
+            "paragraph_id": self.paragraph_id,
+            "quote": cut_raw_prefix_word_boundary(self.verbatim_quote, 220),
+            "location": dict(self.location),
+        }
+        if self.note:
+            out["note"] = self.note
+        return out
 
 
 @dataclass(slots=True)
@@ -360,4 +495,13 @@ class SynthesisBundle:
     status_reason: str
     multi_doc_required: bool
     explicit_unreported_conditions: list[dict[str, Any]] = field(default_factory=list)
+    pooling_registry: list[PoolingRegistryEntry] = field(default_factory=list)
+    extracted_tables: list[ExtractedTable] = field(default_factory=list)
+    custom_target_fields: list[CustomFieldRecord] = field(default_factory=list)
+    table_conflicts: list[dict[str, Any]] = field(default_factory=list)
+    value_conflicts: list[dict[str, Any]] = field(default_factory=list)
+    preserved_anchors: list[dict[str, Any]] = field(default_factory=list)
+    coverage_info: dict[str, Any] = field(default_factory=dict)
+    open_questions: list[str] = field(default_factory=list)
+    workorder_requested_fields: list[str] = field(default_factory=list)
     verification_stats: dict[str, Any] = field(default_factory=dict)

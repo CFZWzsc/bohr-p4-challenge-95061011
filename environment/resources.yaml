@@ -1,6 +1,6 @@
 skill:
   name: multidoc-synthesis-matrix
-  version: 2.1.0
+  version: 2.2.0
   entry: SKILL.md
   track: reading
   license: MIT
@@ -13,8 +13,8 @@ runtime:
     - PyMuPDF (fitz) — optional PDF text extraction, guarded with pure-stdlib fallback
     - pypdf — optional PDF text fallback, guarded
     - pdfplumber — optional PDF layout fallback, guarded
-    - python-docx — optional DOCX text reader, guarded
-    - openpyxl — optional XLSX sheet reader, guarded
+    - python-docx — optional DOCX text reader, guarded with pure-stdlib zip/XML fallback
+    - openpyxl — optional XLSX sheet reader, guarded with pure-stdlib zip/XML fallback
 
 bundled:
   scripts:
@@ -23,16 +23,23 @@ bundled:
     - scripts/doc_synthesis_lab/schema_models.py
     - scripts/doc_synthesis_lab/corpus_loader.py
     - scripts/doc_synthesis_lab/matrix_comparator.py
+    - scripts/doc_synthesis_lab/table_and_field_auditor.py
     - scripts/doc_synthesis_lab/synthesis_packager.py
+  assets:
+    - assets/field-dictionary.json
+    - assets/output-policy.json
   references:
     - references/field-schema-and-axes.md
     - references/conflict-and-boundary-rules.md
+    - references/contract-and-workflow-guide.md
   examples:
+    - examples/quickstart.md
     - examples/demo-case/case.json
     - examples/demo-case/comparison-workorder.json
     - examples/demo-case/study_alpha_llzo.md
     - examples/demo-case/study_beta_latp.md
     - examples/demo-case/task.md
+    - examples/demo-case/agent_synthesis.example.json
 
 io:
   input: /input
@@ -40,12 +47,19 @@ io:
   output: /app/output
   entry_cli: scripts/run_skill_safe.py
   selftest_cmd: "python3 -B scripts/run_skill_safe.py --selftest"
+  work_files:
+    - stage_brief.md
+    - corpus_manifest.json
+    - agent_tasks.json
+    - agent_synthesis.json
   deliverables:
     - result.json
     - comparison-matrix.json
     - comparison-matrix.md
+    - comparison-matrix.csv
     - comparability-audit.json
     - evidence-cards.json
     - conflict-analysis.json
     - synthesis-report.md
+    - run-review.md
     - anomaly-report.json

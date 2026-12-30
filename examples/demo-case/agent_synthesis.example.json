@@ -1,0 +1,67 @@
+{
+  "case_id": "DEMO-SSE-COMPARE-01",
+  "summary": "SSE-LLZO-2025A and SSE-LATP-2025B are noncomparable across metric (ionic conductivity vs area-specific resistance), units (S/cm vs ohm·cm^2), material (LLZO-PEO vs LATP-PVDF), salt system (LiTFSI vs LiClO4), and operating temperature (25 °C vs 60 °C); quantitative pooling is blocked and unreported parameters remain null.",
+  "claims": [
+    {
+      "text": "SSE-LLZO-2025A reported an ionic conductivity of 4.2e-4 S/cm at 25 °C (n = 4 cells) while leaving the upper electrochemical stability window unreported.",
+      "kind": "reported",
+      "evidence": [
+        {
+          "source_document_id": "SSE-LLZO-2025A",
+          "paragraph_id": "P003",
+          "quote": "The LLZO-PEO composite solid electrolyte achieved an ionic conductivity of 4.2e-4 S/cm at 25 °C and sustained 200 cycles at 0.2 mA/cm2; upper electrochemical stability window was not reported."
+        }
+      ]
+    },
+    {
+      "text": "SSE-LATP-2025B reported an area-specific resistance of 185 ohm·cm^2 at 60 °C while omitting room-temperature ionic conductivity, membrane loading thickness, and replicate count.",
+      "kind": "reported",
+      "evidence": [
+        {
+          "source_document_id": "SSE-LATP-2025B",
+          "paragraph_id": "P006",
+          "quote": "The LATP-PVDF hybrid solid electrolyte exhibited an area-specific resistance of 185 ohm·cm^2 at 60 °C, while room-temperature ionic conductivity was omitted."
+        }
+      ]
+    }
+  ],
+  "answers": [
+    {
+      "question": "Can LLZO-PEO and LATP-PVDF solid-state electrolyte studies be quantitatively pooled on room-temperature ionic transport performance?",
+      "answer": "No. Quantitative pooling is blocked because the two studies diverge on metric, physical units, material family, salt chemistry, and temperature (25 °C vs 60 °C), and SSE-LATP-2025B omits both room-temperature ionic conductivity and replicate count.",
+      "evidence": [
+        {
+          "source_document_id": "SSE-LLZO-2025A",
+          "paragraph_id": "P002",
+          "quote": "A 120 um composite membrane containing 25 wt% garnet LLZO nanoparticles in PEO with LiTFSI salt was evaluated by electrochemical impedance spectroscopy (EIS) in symmetric Li|Li cells at 25 °C (n = 4 cells)."
+        },
+        {
+          "source_document_id": "SSE-LATP-2025B",
+          "paragraph_id": "P005",
+          "quote": "A porous LATP ceramic scaffold infiltrated with PVDF and LiClO4 salt was characterized at 60 °C; membrane loading thickness and replicate count were not reported."
+        }
+      ]
+    }
+  ],
+  "contract_fields": {
+    "conflict_analysis": {
+      "review_note": "Confirmed metric_unit_incommensurability and sample_material_heterogeneity across SSE-LLZO-2025A and SSE-LATP-2025B; retained side-by-side without pooling."
+    }
+  },
+  "uncertainties": [
+    {
+      "kind": "explicit_not_reported_condition",
+      "item": "SSE-LLZO-2025A: upper electrochemical stability window",
+      "detail": "Upper electrochemical stability window is explicitly stated as not reported in P003.",
+      "resolution": "Retained as null without estimation.",
+      "documents": ["SSE-LLZO-2025A"]
+    },
+    {
+      "kind": "explicit_not_reported_condition",
+      "item": "SSE-LATP-2025B: room-temperature ionic conductivity, thickness, replicate count",
+      "detail": "Room-temperature ionic conductivity, membrane loading thickness, and replicate count n are omitted in P005–P006.",
+      "resolution": "Retained as not_reported (value = null) and excluded from quantitative pooling.",
+      "documents": ["SSE-LATP-2025B"]
+    }
+  ]
+}

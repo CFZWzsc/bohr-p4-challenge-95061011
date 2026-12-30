@@ -9,6 +9,8 @@ import html
 import io
 import json
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,24 +30,42 @@ VISUAL_OR_TABLE_EXTS: frozenset[str] = frozenset({
 })
 
 SUPPORTED_CORPUS_EXTS: frozenset[str] = frozenset({
-    ".md", ".txt", ".pdf", ".csv", ".tsv", ".json", ".html", ".htm", ".tex", ".rst", ".docx", ".xlsx",
+    ".md", ".txt", ".pdf", ".csv", ".tsv", ".json", ".jsonl", ".xml",
+    ".html", ".htm", ".tex", ".rst", ".yaml", ".yml", ".bib", ".ris",
+    ".docx", ".xlsx",
 })
 
 SKIP_FILENAMES: frozenset[str] = frozenset({
     "case.json",
     "comparison-workorder.json",
+    "comparison_workorder.json",
+    "workorder.json",
+    "target-fields.json",
     "task.md",
+    "task.txt",
     "result.json",
     "agent_judgement.json",
+    "agent_judgement.example.json",
     "agent_synthesis.json",
+    "agent_synthesis.example.json",
     "agent_tasks.json",
     "anomaly-report.json",
     "comparability-audit.json",
     "comparison-matrix.json",
+    "comparison-matrix.md",
+    "comparison-matrix.csv",
+    "conflict-analysis.json",
     "evidence-cards.json",
+    "synthesis-report.md",
+    "run-review.md",
+    "desktop.ini",
+    "thumbs.db",
+    ".ds_store",
 })
 
 SUBDIR_SCAN_ORDER: tuple[str, ...] = ("", "materials", "corpus", "papers", "documents", "sources")
+WORKORDER_DOC_LIST_KEYS: tuple[str, ...] = ("documents", "papers", "corpus", "sources", "input_documents")
+WORKORDER_FIELD_LIST_KEYS: tuple[str, ...] = ("target_fields", "comparison_fields", "common_fields", "fields")
 
 
 class _StdlibPdfDecoder:
@@ -144,7 +164,7 @@ class _StdlibPdfDecoder:
 
 
 class MultiFormatReader:
-    """Reads scientific corpus documents across text, markup, tabular, PDF and Office formats."""
+    """Reads scientific corpus documents across text, markup, tabular, XML, BibTeX/RIS, PDF and Office formats."""
 
     def read_document(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
         """Return ([(locator_label, text_block), ...], backend_name, issue_note)."""
@@ -161,41 +181,84 @@ class MultiFormatReader:
                     return self._read_delimited(path, delimiter="\t" if ext == ".tsv" else ",")
                 case ".json":
                     return self._read_json_doc(path)
+                case ".jsonl":
+                    return self._read_jsonl_doc(path)
+                case ".xml":
+                    return self._read_xml(path)
                 case ".html" | ".htm":
                     return self._read_html(path)
                 case ".tex":
                     return self._read_tex(path)
+                case ".bib" | ".ris":
+                    return self._read_bib_or_ris(path)
                 case _:
                     return self._read_plain_markdown(path)
         except Exception as exc:
             return [], "error", f"read_error:{type(exc).__name__}:{exc}"
 
     def _read_plain_markdown(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
         return self._split_markdown_blocks(text), "utf8_text", ""
 
     def _read_html(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
         no_script = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw)
         as_lines = re.sub(r"(?i)</?(?:p|div|br|li|tr|h[1-6]|section|article)[^>]*>", "\n\n", no_script)
         stripped = html.unescape(re.sub(r"<[^>]+>", " ", as_lines))
         return self._split_markdown_blocks(stripped), "html_stdlib", ""
 
+    def _read_xml(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
+        blocks: list[tuple[str, str]] = []
+        try:
+            root = ET.fromstring(raw)
+            for idx, elem in enumerate(root.iter(), start=1):
+                txt = re.sub(r"\s+", " ", (elem.text or "")).strip()
+                if len(txt) >= 12:
+                    tag = elem.tag.split("}")[-1]
+                    blocks.append((f"xml:{tag}[{idx}]", txt))
+                    if len(blocks) >= 120:
+                        break
+            if blocks:
+                return blocks, "xml_stdlib", ""
+        except ET.ParseError:
+            pass
+        fallback = re.sub(r"<[^>]+>", " ", raw)
+        return self._split_markdown_blocks(html.unescape(fallback)), "xml_fallback", ""
+
     def _read_tex(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
         no_comments = re.sub(r"(?m)(?<!\\)%.*$", "", raw)
         cleaned = re.sub(r"\\(?:section|subsection|subsubsection)\*?\{([^}]+)\}", r"\n\n# \1\n\n", no_comments)
         return self._split_markdown_blocks(cleaned), "tex_stdlib", ""
 
+    def _read_bib_or_ris(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
+        ext = path.suffix.lower()
+        blocks: list[tuple[str, str]] = []
+        if ext == ".bib":
+            entries = re.split(r"(?m)^(?=@[A-Za-z]+\s*\{)", raw)
+            for idx, chunk in enumerate(entries[:80], start=1):
+                cleaned = re.sub(r"\s+", " ", chunk).strip()
+                if len(cleaned) >= 12:
+                    blocks.append((f"bib:{idx}", cleaned))
+        else:
+            records = re.split(r"(?m)^ER\s*-\s*$", raw)
+            for idx, rec in enumerate(records[:80], start=1):
+                cleaned = "; ".join(ln.strip() for ln in rec.splitlines() if ln.strip())
+                if len(cleaned) >= 12:
+                    blocks.append((f"ris:{idx}", cleaned))
+        return blocks, f"{ext.lstrip('.')}_stdlib", "" if blocks else "empty_bibliography"
+
     def _read_delimited(self, path: Path, delimiter: str) -> tuple[list[tuple[str, str]], str, str]:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
         reader = csv.reader(io.StringIO(raw), delimiter=delimiter)
         rows = [row for row in reader if any(cell.strip() for cell in row)]
         if not rows:
             return [], "csv_stdlib", "empty_table"
         header = rows[0]
         blocks: list[tuple[str, str]] = [("row:header", " | ".join(header))]
-        for idx, row in enumerate(rows[1:81], start=1):
+        for idx, row in enumerate(rows[1:121], start=1):
             paired = "; ".join(
                 f"{header[c] if c < len(header) else f'col{c+1}'}={val.strip()}"
                 for c, val in enumerate(row)
@@ -206,7 +269,7 @@ class MultiFormatReader:
         return blocks, "csv_stdlib", ""
 
     def _read_json_doc(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
         payload = json.loads(raw)
         blocks: list[tuple[str, str]] = []
         match payload:
@@ -215,25 +278,52 @@ class MultiFormatReader:
                     if isinstance(val, (str, int, float)):
                         blocks.append((f"field:{key}", f"{key}: {val}"))
                     elif isinstance(val, list):
-                        for i, item in enumerate(val[:40], start=1):
-                            rendered = json.dumps(item, ensure_ascii=False) if isinstance(item, (dict, list)) else str(item)
-                            blocks.append((f"field:{key}[{i}]", rendered))
+                        for i, item in enumerate(val[:60], start=1):
+                            if isinstance(item, dict) and any(k in item for k in ("text", "content", "body")):
+                                rendered = str(item.get("text") or item.get("content") or item.get("body"))
+                            else:
+                                rendered = json.dumps(item, ensure_ascii=False) if isinstance(item, (dict, list)) else str(item)
+                            if rendered.strip():
+                                blocks.append((f"field:{key}[{i}]", rendered.strip()))
                     elif isinstance(val, dict):
                         blocks.append((f"field:{key}", json.dumps(val, ensure_ascii=False)))
             case list() as seq:
-                for i, item in enumerate(seq[:60], start=1):
+                for i, item in enumerate(seq[:80], start=1):
                     blocks.append((f"item:{i}", json.dumps(item, ensure_ascii=False) if isinstance(item, (dict, list)) else str(item)))
             case _:
                 blocks.append(("root", str(payload)))
         return blocks, "json_stdlib", ""
 
+    def _read_jsonl_doc(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
+        blocks: list[tuple[str, str]] = []
+        for idx, line in enumerate(raw.splitlines()[:120], start=1):
+            st = line.strip()
+            if not st:
+                continue
+            try:
+                obj = json.loads(st)
+                if isinstance(obj, dict) and any(k in obj for k in ("text", "content", "body")):
+                    st = str(obj.get("text") or obj.get("content") or obj.get("body")).strip()
+            except ValueError:
+                pass
+            if st:
+                blocks.append((f"line:{idx}", st))
+        return blocks, "jsonl_stdlib", "" if blocks else "empty_jsonl"
+
     def _read_pdf(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
-        # Tier 1: PyMuPDF (fitz) — strictly guarded
+        # Tier 1: PyMuPDF (fitz) — strictly guarded & stderr-silenced
         try:
             import fitz  # type: ignore
 
+            try:
+                fitz.TOOLS.mupdf_display_errors(False)
+            except Exception:
+                pass
             blocks: list[tuple[str, str]] = []
             with fitz.open(str(path)) as doc:
+                if doc.is_encrypted and not doc.authenticate(""):
+                    return [], "pymupdf", "encrypted_pdf"
                 for page_no, page in enumerate(doc, start=1):
                     txt = page.get_text("text") or ""
                     for seg in self._split_plain_paragraphs(txt):
@@ -252,6 +342,8 @@ class MultiFormatReader:
 
             blocks = []
             reader = pypdf.PdfReader(str(path))
+            if reader.is_encrypted:
+                return [], "pypdf", "encrypted_pdf"
             for page_no, page in enumerate(reader.pages, start=1):
                 txt = page.extract_text() or ""
                 for seg in self._split_plain_paragraphs(txt):
@@ -301,7 +393,30 @@ class MultiFormatReader:
             ]
             return blocks, "python_docx", "" if blocks else "empty_document"
         except ImportError:
-            return [], "docx_unavailable", "optional_dependency_missing:python-docx"
+            return self._read_docx_stdlib(path)
+        except Exception:
+            return self._read_docx_stdlib(path)
+
+    @staticmethod
+    def _read_docx_stdlib(path: Path) -> tuple[list[tuple[str, str]], str, str]:
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                if "word/document.xml" not in zf.namelist():
+                    return [], "docx_stdlib", "missing_word_document_xml"
+                xml_bytes = zf.read("word/document.xml")
+            root = ET.fromstring(xml_bytes)
+            blocks: list[tuple[str, str]] = []
+            p_idx = 0
+            for elem in root.iter():
+                if elem.tag.endswith("}p"):
+                    texts = [node.text for node in elem.iter() if node.tag.endswith("}t") and node.text]
+                    joined = "".join(texts).strip()
+                    if joined:
+                        p_idx += 1
+                        blocks.append((f"para:{p_idx}", joined))
+            return blocks, "docx_stdlib", "" if blocks else "empty_document"
+        except Exception as exc:
+            return [], "docx_stdlib", f"docx_parse_error:{type(exc).__name__}"
 
     def _read_xlsx(self, path: Path) -> tuple[list[tuple[str, str]], str, str]:
         try:
@@ -319,7 +434,49 @@ class MultiFormatReader:
                         blocks.append((f"{sheet_name}:r{r_idx}", " | ".join(cells)))
             return blocks, "openpyxl", "" if blocks else "empty_workbook"
         except ImportError:
-            return [], "openpyxl_unavailable", "optional_dependency_missing:openpyxl"
+            return self._read_xlsx_stdlib(path)
+        except Exception:
+            return self._read_xlsx_stdlib(path)
+
+    @staticmethod
+    def _read_xlsx_stdlib(path: Path) -> tuple[list[tuple[str, str]], str, str]:
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                shared: list[str] = []
+                if "xl/sharedStrings.xml" in zf.namelist():
+                    sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                    for si in sroot.iter():
+                        if si.tag.endswith("}si"):
+                            shared.append("".join(t.text for t in si.iter() if t.tag.endswith("}t") and t.text))
+                sheets = sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+                blocks: list[tuple[str, str]] = []
+                for s_idx, sname in enumerate(sheets[:4], start=1):
+                    root = ET.fromstring(zf.read(sname))
+                    r_no = 0
+                    for row in root.iter():
+                        if not row.tag.endswith("}row"):
+                            continue
+                        vals: list[str] = []
+                        for cell in row:
+                            if not cell.tag.endswith("}c"):
+                                continue
+                            ctype = cell.attrib.get("t", "")
+                            v_el = next((ch for ch in cell if ch.tag.endswith("}v")), None)
+                            if v_el is None or v_el.text is None:
+                                continue
+                            raw_v = v_el.text.strip()
+                            if ctype == "s" and raw_v.isdigit() and int(raw_v) < len(shared):
+                                vals.append(shared[int(raw_v)].strip())
+                            elif raw_v:
+                                vals.append(raw_v)
+                        if vals:
+                            r_no += 1
+                            blocks.append((f"sheet{s_idx}:r{r_no}", " | ".join(vals)))
+                        if r_no >= 60:
+                            break
+                return blocks, "xlsx_stdlib", "" if blocks else "empty_workbook"
+        except Exception as exc:
+            return [], "xlsx_stdlib", f"xlsx_parse_error:{type(exc).__name__}"
 
     def _split_markdown_blocks(self, text: str) -> list[tuple[str, str]]:
         blocks: list[tuple[str, str]] = []
@@ -368,12 +525,14 @@ class LoadedCorpus:
     raw_text_by_doc: dict[str, str] = field(default_factory=dict)
     uncertainties: list[UncertaintyNote] = field(default_factory=list)
     attached_aux_files: list[str] = field(default_factory=list)
+    target_fields_path: Path | None = None
+    target_fields_specs: list[dict[str, Any]] = field(default_factory=list)
     case_missing: bool = False
     case_empty: bool = False
 
 
 class CorpusDiscovery:
-    """Discovers case descriptor, workorder manifest and real corpus files."""
+    """Discovers case descriptor, workorder manifest, optional target-fields.json and real corpus files."""
 
     def __init__(self) -> None:
         self._reader = MultiFormatReader()
@@ -409,13 +568,14 @@ class CorpusDiscovery:
         if wo_note:
             uncertainties.append(wo_note)
 
-        task_path = input_dir / "task.md"
-        task_text = task_path.read_text(encoding="utf-8", errors="replace") if task_path.is_file() else ""
+        target_fields_path = self._find_target_fields(input_dir)
+        target_specs = self._load_target_fields_specs(target_fields_path, workorder_data)
+
+        task_text = self._read_task_text(input_dir)
 
         manifest, paragraphs, by_doc, raw_by_doc, load_notes = self._ingest_documents(input_dir, workorder_data)
         uncertainties.extend(load_notes)
 
-        # Detect multi-version / near-duplicate documents across the corpus
         dup_notes = self._detect_duplicate_versions(manifest, raw_by_doc)
         uncertainties.extend(dup_notes)
 
@@ -434,20 +594,37 @@ class CorpusDiscovery:
             raw_text_by_doc=raw_by_doc,
             uncertainties=uncertainties,
             attached_aux_files=attached_aux,
+            target_fields_path=target_fields_path,
+            target_fields_specs=target_specs,
             case_missing=case_missing,
             case_empty=case_empty,
         )
 
     @staticmethod
+    def _read_task_text(input_dir: Path) -> str:
+        for name in ("task.md", "task.txt"):
+            cand = input_dir / name
+            if cand.is_file():
+                return cand.read_text(encoding="utf-8-sig", errors="replace")
+        for entry in sorted(input_dir.rglob("*")):
+            if entry.is_file() and entry.name.lower() in ("task.md", "task.txt"):
+                return entry.read_text(encoding="utf-8-sig", errors="replace")
+        return ""
+
+    @staticmethod
     def _discover_visual_or_table_files(input_dir: Path) -> list[str]:
         found: list[str] = []
-        for sub in SUBDIR_SCAN_ORDER:
-            folder = input_dir / sub if sub else input_dir
-            if not folder.is_dir():
+        seen: set[str] = set()
+        for entry in sorted(input_dir.rglob("*")):
+            if not entry.is_file():
                 continue
-            for entry in sorted(folder.iterdir()):
-                if entry.is_file() and entry.suffix.lower() in VISUAL_OR_TABLE_EXTS:
-                    found.append(entry.relative_to(input_dir).as_posix())
+            if any(part.startswith(".") or part == "__pycache__" for part in entry.relative_to(input_dir).parts):
+                continue
+            if entry.suffix.lower() in VISUAL_OR_TABLE_EXTS:
+                rel = entry.relative_to(input_dir).as_posix()
+                if rel not in seen:
+                    seen.add(rel)
+                    found.append(rel)
         return found
 
     @staticmethod
@@ -457,12 +634,15 @@ class CorpusDiscovery:
                 return case_arg, case_arg / "case.json"
             if case_arg.is_file():
                 return case_arg.parent, case_arg
-            # Non-existent case path
             return (case_arg.parent if case_arg.parent.is_dir() else None), case_arg
         if input_arg is not None:
             if input_arg.is_file():
                 return input_arg.parent, input_arg
-            return input_arg, input_arg / "case.json"
+            direct = input_arg / "case.json"
+            if direct.is_file() or not input_arg.is_dir():
+                return input_arg, direct
+            nested = next((p for p in sorted(input_arg.rglob("case.json")) if p.is_file()), None)
+            return input_arg, nested or direct
         default_in = Path("/input")
         return default_in, default_in / "case.json"
 
@@ -481,7 +661,7 @@ class CorpusDiscovery:
                 ),
             )
         try:
-            raw = path.read_text(encoding="utf-8", errors="replace").strip()
+            raw = path.read_text(encoding="utf-8-sig", errors="replace").strip()
             if not raw:
                 return (
                     {},
@@ -535,34 +715,91 @@ class CorpusDiscovery:
 
     @staticmethod
     def _find_workorder(input_dir: Path) -> Path | None:
-        direct = input_dir / "comparison-workorder.json"
-        if direct.is_file():
-            return direct
-        for item in sorted(input_dir.iterdir()):
+        for name in ("comparison-workorder.json", "comparison_workorder.json", "workorder.json"):
+            cand = input_dir / name
+            if cand.is_file():
+                return cand
+        for item in sorted(input_dir.rglob("*.json")):
             low = item.name.lower()
-            if item.is_file() and low.endswith(".json") and "workorder" in low and low != "case.json":
+            if item.is_file() and "workorder" in low and low != "case.json":
                 return item
         return None
+
+    @staticmethod
+    def _find_target_fields(input_dir: Path) -> Path | None:
+        direct = input_dir / "target-fields.json"
+        if direct.is_file():
+            return direct
+        for item in sorted(input_dir.rglob("*.json")):
+            if item.is_file() and item.name.lower() in ("target-fields.json", "target_fields.json"):
+                return item
+        return None
+
+    @staticmethod
+    def _load_target_fields_specs(tf_path: Path | None, workorder: dict[str, Any]) -> list[dict[str, Any]]:
+        specs: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+
+        def _append_raw(raw_list: Any) -> None:
+            if not isinstance(raw_list, list):
+                return
+            for item in raw_list:
+                if isinstance(item, str) and item.strip():
+                    fid = item.strip()
+                    if fid.lower() not in seen_ids:
+                        seen_ids.add(fid.lower())
+                        specs.append({"field_id": fid, "description": fid})
+                elif isinstance(item, dict):
+                    fid = str(item.get("field_id") or item.get("id") or item.get("name") or "").strip()
+                    if fid and fid.lower() not in seen_ids:
+                        seen_ids.add(fid.lower())
+                        specs.append(dict(item))
+
+        if tf_path is not None and tf_path.is_file():
+            try:
+                parsed = json.loads(tf_path.read_text(encoding="utf-8-sig", errors="replace"))
+                if isinstance(parsed, list):
+                    _append_raw(parsed)
+                elif isinstance(parsed, dict):
+                    for key in WORKORDER_FIELD_LIST_KEYS:
+                        _append_raw(parsed.get(key))
+            except Exception:
+                pass
+
+        if isinstance(workorder, dict):
+            for key in WORKORDER_FIELD_LIST_KEYS:
+                _append_raw(workorder.get(key))
+
+        return specs
 
     def _discover_disk_files(self, input_dir: Path) -> list[Path]:
         discovered: list[Path] = []
         seen: set[Path] = set()
+
+        def _accept(entry: Path) -> None:
+            if not entry.is_file():
+                return
+            rel_parts = entry.relative_to(input_dir).parts
+            if any(p.startswith(".") or p == "__pycache__" for p in rel_parts):
+                return
+            low = entry.name.lower()
+            if low in SKIP_FILENAMES or "workorder" in low or low.startswith("agent_"):
+                return
+            if entry.suffix.lower() not in SUPPORTED_CORPUS_EXTS:
+                return
+            resolved = entry.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                discovered.append(entry)
+
+        # Priority scan order first, then recursive sweep for arbitrary nested subtrees
         for sub in SUBDIR_SCAN_ORDER:
             folder = input_dir / sub if sub else input_dir
-            if not folder.is_dir():
-                continue
-            for entry in sorted(folder.iterdir()):
-                if not entry.is_file():
-                    continue
-                low = entry.name.lower()
-                if low in SKIP_FILENAMES or "workorder" in low or low.startswith("agent_"):
-                    continue
-                if entry.suffix.lower() not in SUPPORTED_CORPUS_EXTS:
-                    continue
-                resolved = entry.resolve()
-                if resolved not in seen:
-                    seen.add(resolved)
-                    discovered.append(entry)
+            if folder.is_dir():
+                for entry in sorted(folder.iterdir()):
+                    _accept(entry)
+        for entry in sorted(input_dir.rglob("*")):
+            _accept(entry)
         return discovered
 
     def _ingest_documents(
@@ -587,28 +824,39 @@ class CorpusDiscovery:
         claimed_paths: set[Path] = set()
         used_ids: set[str] = set()
 
-        wo_docs = workorder.get("documents") if isinstance(workorder, dict) else None
-        if isinstance(wo_docs, list):
-            for entry in wo_docs:
-                if not isinstance(entry, dict):
-                    continue
-                official_id = str(
-                    entry.get("source_document_id")
-                    or entry.get("document_id")
-                    or entry.get("doc_id")
-                    or entry.get("id")
-                    or ""
-                ).strip()
-                fname = str(
-                    entry.get("filename") or entry.get("file") or entry.get("path") or entry.get("name") or ""
-                ).strip()
-                matched_path = self._match_declared_file(input_dir, fname, disk_by_rel, disk_by_name, disk_by_stem)
-                if matched_path is not None:
-                    claimed_paths.add(matched_path.resolve())
-                if not official_id:
-                    official_id = Path(fname).stem if fname else f"DOC-{len(ordered_plan) + 1:02d}"
-                used_ids.add(official_id)
-                ordered_plan.append((official_id, fname or (matched_path.name if matched_path else official_id), matched_path, True))
+        wo_docs: list[Any] = []
+        if isinstance(workorder, dict):
+            for key in WORKORDER_DOC_LIST_KEYS:
+                candidate = workorder.get(key)
+                if isinstance(candidate, list) and candidate:
+                    wo_docs = candidate
+                    break
+
+        for entry in wo_docs:
+            if not isinstance(entry, dict):
+                continue
+            official_id = str(
+                entry.get("source_document_id")
+                or entry.get("document_id")
+                or entry.get("doc_id")
+                or entry.get("id")
+                or ""
+            ).strip()
+            fname = str(
+                entry.get("filename")
+                or entry.get("file")
+                or entry.get("path")
+                or entry.get("source_file")
+                or entry.get("name")
+                or ""
+            ).strip()
+            matched_path = self._match_declared_file(input_dir, fname, disk_by_rel, disk_by_name, disk_by_stem)
+            if matched_path is not None:
+                claimed_paths.add(matched_path.resolve())
+            if not official_id:
+                official_id = Path(fname).stem if fname else f"DOC-{len(ordered_plan) + 1:02d}"
+            used_ids.add(official_id)
+            ordered_plan.append((official_id, fname or (matched_path.name if matched_path else official_id), matched_path, True))
 
         for path in disk_files:
             if path.resolve() in claimed_paths:

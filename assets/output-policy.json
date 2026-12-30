@@ -1,0 +1,20 @@
+{
+  "policy_version": "multidoc_synthesis_policy_v2",
+  "core_invariants": [
+    "never_pool_across_noncomparable_axes",
+    "preserve_not_reported_as_null_never_zero",
+    "anchor_every_cell_to_document_and_paragraph",
+    "require_continuous_verbatim_quotes_without_ellipsis",
+    "verify_agent_quotes_at_0_85_threshold_before_adoption",
+    "keep_result_json_strictly_under_19500_bytes",
+    "hoist_case_id_status_and_contract_keys_to_byte_zero",
+    "sync_anomaly_report_counts_after_agent_merge",
+    "never_emit_self_evaluation_or_credentials"
+  ],
+  "allowed_status_enum": {
+    "answered": "All declared contract fields populated with verified anchors and comparability verdicts.",
+    "partial": "Valid contract envelope emitted, but declared document(s) unreadable/missing or self-check flagged an issue.",
+    "insufficient_evidence": "Corpus unreadable, empty, scanned without text layer, or single-paper input on a multi-doc request.",
+    "input_error": "Input path missing or case.json malformed; returned honestly with exit code 0."
+  }
+}

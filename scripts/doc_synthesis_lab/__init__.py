@@ -10,20 +10,25 @@ from .schema_models import (
     ConflictCategory,
     ConflictItem,
     ContractFieldSpec,
+    CustomFieldRecord,
     EvidenceCardItem,
     EvidenceSpan,
+    ExtractedTable,
     FieldEntry,
     ManifestDoc,
     PairAudit,
     PaperRecord,
     ParagraphRecord,
+    PoolingRegistryEntry,
     ReportingState,
     RunStatus,
     SynthesisBundle,
+    TableRowRecord,
     UncertaintyNote,
+    normalize_run_status,
 )
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 __all__ = [
     "__version__",
@@ -34,15 +39,20 @@ __all__ = [
     "ConflictCategory",
     "ConflictItem",
     "ContractFieldSpec",
+    "CustomFieldRecord",
     "EvidenceCardItem",
     "EvidenceSpan",
+    "ExtractedTable",
     "FieldEntry",
     "ManifestDoc",
     "PairAudit",
     "PaperRecord",
     "ParagraphRecord",
+    "PoolingRegistryEntry",
     "ReportingState",
     "RunStatus",
     "SynthesisBundle",
+    "TableRowRecord",
     "UncertaintyNote",
+    "normalize_run_status",
 ]

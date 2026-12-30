@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import copy
+import csv
+import io
+import itertools
 import json
 from collections import Counter
 from dataclasses import dataclass, field
@@ -14,11 +17,14 @@ from .schema_models import (
     COMMON_FIELD_SPECS,
     ContractFieldSpec,
     ReportingState,
+    RunStatus,
     SynthesisBundle,
     UncertaintyNote,
     cut_raw_prefix_word_boundary,
     cut_word_boundary,
+    normalize_run_status,
 )
+from .table_and_field_auditor import ResultSelfChecker
 
 QUOTE_KEYS: frozenset[str] = frozenset({
     "quote", "verbatim_quote", "source_quote", "evidence_quote", "excerpt",
@@ -33,7 +39,43 @@ CANONICAL_ROLE_FILENAMES: dict[str, str] = {
     "conflicts": "conflict-analysis.json",
     "report": "synthesis-report.md",
     "uncertainties": "anomaly-report.json",
+    "review": "run-review.md",
 }
+
+# Order-sensitive runtime contract semantic classifier (most specific patterns first!)
+CONTRACT_ROLE_RULES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("provenance_and_changes", "render_and_version_log"), "change_log"),
+    (("editable_source",), "editable_sources"),
+    (("page_evidence_map", "evidence_map", "content_map"), "evidence_map"),
+    (("compliance_check", "export_check"), "compliance_checks"),
+    (("unanswered_parts", "unanswered"), "unanswered"),
+    (("status_reason",), "status_reason"),
+    (("answer_status",), "status"),
+    (("case_identifiers",), "case_id"),
+    (("target_field",), "target_fields"),
+    (("matrix", "comparison_table", "comparison_field"), "matrix"),
+    (("comparab", "audit", "alignment", "subset", "pooling"), "audit"),
+    (("card",), "cards"),
+    (("conflict", "discrepanc", "contradict"), "conflicts"),
+    (("exception", "uncertain", "limit", "open_question", "human_review", "gap", "missing", "anomaly"), "uncertainties"),
+    (("export",), "exports"),
+    (("evidence", "anchor", "locator", "provenance", "source_map", "sources"), "evidence"),
+    (("source",), "source"),
+    (("citation", "reference", "bibliograph"), "references"),
+    (("claim", "assertion", "conclusion", "finding"), "claims"),
+    (("answer", "qa", "response"), "answers"),
+    (("question",), "questions"),
+    (("report", "synthes", "deliverable", "narrative", "manuscript", "draft", "outline"), "report"),
+    (("preserved", "retained", "unchanged", "kept"), "preserved"),
+    (("coverage", "scope", "read_scope"), "coverage"),
+    (("quality", "metric", "score"), "quality"),
+    (("change", "modification", "history", "log"), "change_log"),
+    (("table", "data"), "tables"),
+    (("figure", "image", "caption"), "figures"),
+    (("glossary", "term"), "glossary"),
+    (("metadata", "publication_info"), "metadata"),
+    (("result", "summary", "abstract", "overview"), "result_overview"),
+)
 
 
 def deep_merge_lossless(base: Any, override: Any) -> Any:
@@ -69,6 +111,7 @@ class AgentMergeSummary:
     snapped_quotes: int = 0
     rejected_quotes: int = 0
     rejected_details: list[dict[str, Any]] = field(default_factory=list)
+    illegal_pooling_alerts: list[dict[str, Any]] = field(default_factory=list)
     adopted_claims: list[dict[str, Any]] = field(default_factory=list)
     adopted_answers: list[dict[str, Any]] = field(default_factory=list)
     adopted_contract_fields: dict[str, Any] = field(default_factory=dict)
@@ -79,7 +122,7 @@ class AgentMergeSummary:
 
 
 class AgentSynthesisMerger:
-    """Loads, verifies (>=0.85 verbatim quote snap) and losslessly adopts agent-authored synthesis JSON."""
+    """Loads, verifies (>=0.85 verbatim quote snap + illegal-pooling guard) and adopts agent synthesis JSON."""
 
     def __init__(self, anchor_index: VerbatimAnchorIndex, min_match: float = 0.85) -> None:
         self._anchors = anchor_index
@@ -96,7 +139,7 @@ class AgentSynthesisMerger:
             return AgentMergeSummary()
 
         try:
-            raw = json.loads(target.read_text(encoding="utf-8"))
+            raw = json.loads(target.read_text(encoding="utf-8-sig"))
         except Exception as exc:
             bundle.uncertainties.append(
                 UncertaintyNote(
@@ -127,6 +170,7 @@ class AgentSynthesisMerger:
         summary = AgentMergeSummary(adopted=True, source_path=target.name)
         verified_copy = copy.deepcopy(raw)
         self._verify_quotes_recursive(verified_copy, summary)
+        self._audit_agent_pooling_claims(verified_copy, bundle, summary)
 
         if isinstance(verified_copy.get("summary"), str) and verified_copy["summary"].strip():
             summary.adopted_summary = verified_copy["summary"].strip()
@@ -154,7 +198,54 @@ class AgentSynthesisMerger:
                     resolution="Flagged unverified quotes transparently without silently substituting unrelated text",
                 )
             )
+        if summary.illegal_pooling_alerts:
+            for alert in summary.illegal_pooling_alerts:
+                bundle.uncertainties.append(
+                    UncertaintyNote(
+                        kind="illegal_pooling_blocked",
+                        item=str(alert.get("subset_label") or "agent_synthesis_group"),
+                        detail=str(alert.get("detail") or "Agent attempted quantitative pooling across noncomparable documents"),
+                        resolution="Blocked illegal pooling and retained deterministic 6-axis noncomparable boundary",
+                        documents=list(alert.get("blocked_pair") or []),
+                    )
+                )
         return summary
+
+    @staticmethod
+    def _audit_agent_pooling_claims(
+        payload: dict[str, Any],
+        bundle: SynthesisBundle,
+        summary: AgentMergeSummary,
+    ) -> None:
+        blocked_pairs: dict[frozenset[str], list[str]] = {
+            frozenset((a.doc_a, a.doc_b)): list(a.blocking_axes or a.caution_axes)
+            for a in bundle.pair_audits
+            if not a.allow_quantitative_pooling
+        }
+        if not blocked_pairs:
+            return
+        groups = payload.get("synthesis_groups") or payload.get("pooled_subsets")
+        if not isinstance(groups, list):
+            return
+        for grp in groups:
+            if not isinstance(grp, dict):
+                continue
+            wants_pool = grp.get("pool_quantitative")
+            if wants_pool is False:
+                continue
+            doc_ids = [str(d).strip() for d in (grp.get("document_ids") or grp.get("documents") or []) if str(d).strip()]
+            for da, db in itertools.combinations(doc_ids, 2):
+                pair_key = frozenset((da, db))
+                if pair_key in blocked_pairs:
+                    summary.illegal_pooling_alerts.append({
+                        "subset_label": str(grp.get("subset_label") or grp.get("subset_id") or "pooled_group"),
+                        "blocked_pair": [da, db],
+                        "divergent_axes": blocked_pairs[pair_key],
+                        "detail": (
+                            f"Quantitative pooling of {da} and {db} violates 6-axis comparability gate on "
+                            f"{', '.join(blocked_pairs[pair_key])}"
+                        ),
+                    })
 
     @staticmethod
     def _resolve_agent_file(explicit: Path | None, work_dir: Path | None) -> Path | None:
@@ -212,58 +303,59 @@ class AgentSynthesisMerger:
 
 
 class ContractAdapter:
-    """Parses case.json output_contract dynamically and classifies each declared key."""
+    """Parses case.json output_contract across dict, JSON-schema properties, list[str] and list[dict] forms."""
 
     @classmethod
     def parse_contract(cls, case_data: dict[str, Any]) -> list[ContractFieldSpec]:
         raw_oc = case_data.get("output_contract")
         specs: list[ContractFieldSpec] = []
+        seen: set[str] = set()
+
+        def _push(key_name: str, spec_val: Any) -> None:
+            k = str(key_name or "").strip()
+            if not k or k in seen:
+                return
+            seen.add(k)
+            is_path = (
+                (isinstance(spec_val, dict) and str(spec_val.get("type") or "").lower() == "path")
+                or (isinstance(spec_val, str) and spec_val.strip().lower() == "path")
+            )
+            specs.append(ContractFieldSpec(key=k, raw_spec=spec_val, is_path=is_path, semantic_role=cls._classify_role(k)))
+
         match raw_oc:
             case dict() as mapping:
-                for key, spec in mapping.items():
-                    is_path = isinstance(spec, dict) and str(spec.get("type") or "").lower() == "path"
-                    specs.append(ContractFieldSpec(key=str(key), raw_spec=spec, is_path=is_path, semantic_role=cls._classify_role(str(key))))
+                # Unwrap JSON-schema wrapper {"type": "object", "properties": {...}}
+                props = mapping.get("properties")
+                source_map = props if isinstance(props, dict) and props else mapping
+                for key, spec in source_map.items():
+                    _push(str(key), spec)
             case list() as seq:
                 for item in seq:
-                    k = str(item).strip()
-                    if k:
-                        specs.append(ContractFieldSpec(key=k, raw_spec="string", is_path=False, semantic_role=cls._classify_role(k)))
+                    if isinstance(item, str):
+                        _push(item, "string")
+                    elif isinstance(item, dict):
+                        key_name = item.get("name") or item.get("key") or item.get("field") or item.get("id")
+                        if key_name:
+                            _push(str(key_name), item)
             case _:
                 pass
         return specs
 
     @staticmethod
     def _classify_role(key: str) -> str:
-        low = key.lower().replace("-", "_")
+        low = key.lower().replace("-", "_").strip()
         if low in ("case_id", "id"):
             return "case_id"
-        if low == "status":
+        if low in ("status", "state"):
             return "status"
-        if any(tok in low for tok in ("matrix", "table", "field")):
-            return "matrix"
-        if any(tok in low for tok in ("comparab", "audit", "alignment", "subset")):
-            return "audit"
-        if any(tok in low for tok in ("card",)):
-            return "cards"
-        if any(tok in low for tok in ("conflict", "discrepanc", "contradict")):
-            return "conflicts"
-        if any(tok in low for tok in ("report", "synthes", "deliverable", "narrative")):
-            return "report"
-        if any(tok in low for tok in ("claim", "finding", "conclusion")):
-            return "claims"
-        if any(tok in low for tok in ("answer", "qa", "response")):
-            return "answers"
-        if any(tok in low for tok in ("uncertain", "gap", "missing", "limit", "anomaly")):
-            return "uncertainties"
-        if any(tok in low for tok in ("eviden", "source", "provenance", "citation", "anchor")):
-            return "evidence"
-        if any(tok in low for tok in ("result", "summary", "overview")):
-            return "result_overview"
+        for needles, role in CONTRACT_ROLE_RULES:
+            if any(tok in low for tok in needles):
+                return role
         return "generic"
 
 
 class DeliverableWriter:
-    """Exports single canonical JSON/Markdown deliverables, stage brief and <=19.5KB result.json."""
+    """Exports single canonical JSON/CSV/Markdown deliverables, review index, task sheet and <=19.5KB result.json."""
 
     def build_and_write(
         self,
@@ -279,27 +371,41 @@ class DeliverableWriter:
 
         contract_specs = ContractAdapter.parse_contract(corpus.case_data)
 
-        # Build canonical structured payloads and apply matching agent contract_fields overrides ONCE
+        # Normalize status via single contract-safe gate
+        norm_status, norm_note = normalize_run_status(bundle.status)
+        bundle.status = norm_status
+        if norm_note:
+            bundle.uncertainties.append(
+                UncertaintyNote(
+                    kind="status_normalized",
+                    item="status",
+                    detail=norm_note,
+                    resolution="Mapped status onto the 4-value contract vocabulary",
+                )
+            )
+
         matrix_payload = self._build_matrix_payload(bundle, merge, contract_specs)
         audit_payload = self._build_audit_payload(bundle, merge, contract_specs)
         cards_payload = self._build_cards_payload(bundle, merge, contract_specs)
         conflict_payload = self._build_conflict_payload(bundle, merge, contract_specs)
         report_md = self._resolve_report_markdown(bundle, merge, contract_specs, matrix_payload, audit_payload, conflict_payload)
         matrix_md = self._render_matrix_markdown(bundle, matrix_payload)
-        # Build rich evidence, claims, merged uncertainties & post-merge anomaly report ONCE
+        matrix_csv = self._render_matrix_csv(matrix_payload)
+
         claims_list = self._build_claims_list(bundle, merge)
         evidence_list, anchor_stats = self._build_evidence_list(bundle, merge)
         uncertainty_list = self._build_uncertainty_list(bundle, merge)
         conflict_brief = self._build_top_level_conflict_attribution(bundle)
         noncomp_brief = self._build_top_level_noncomparable_conditions(bundle)
-        anomaly_payload = self._build_anomaly_payload(bundle, merge, uncertainty_list)
+        change_log_entries = self._build_change_log(bundle, merge)
 
-        # Write EACH canonical deliverable ONCE (zero duplicate hyphen/underscore files!)
         written_files: list[str] = []
         self._write_json(out_dir / "comparison-matrix.json", matrix_payload)
         written_files.append("comparison-matrix.json")
         (out_dir / "comparison-matrix.md").write_text(matrix_md, encoding="utf-8")
         written_files.append("comparison-matrix.md")
+        (out_dir / "comparison-matrix.csv").write_text(matrix_csv, encoding="utf-8")
+        written_files.append("comparison-matrix.csv")
         self._write_json(out_dir / "comparability-audit.json", audit_payload)
         written_files.append("comparability-audit.json")
         self._write_json(out_dir / "evidence-cards.json", cards_payload)
@@ -308,10 +414,10 @@ class DeliverableWriter:
         written_files.append("conflict-analysis.json")
         (out_dir / "synthesis-report.md").write_text(report_md, encoding="utf-8")
         written_files.append("synthesis-report.md")
-        self._write_json(out_dir / "anomaly-report.json", anomaly_payload)
+        written_files.append("run-review.md")
         written_files.append("anomaly-report.json")
 
-        # Emit case_id, status and ALL declared output_contract keys FIRST at byte 0 of result.json!
+        # Emit case_id, status and ALL declared output_contract keys FIRST at Byte 0 of result.json!
         result_obj: dict[str, Any] = {
             "case_id": bundle.case_id,
             "status": bundle.status.value,
@@ -332,7 +438,7 @@ class DeliverableWriter:
                 continue
 
             baseline_val = self._value_for_role(
-                spec.semantic_role,
+                spec,
                 bundle,
                 merge,
                 matrix_payload,
@@ -342,6 +448,9 @@ class DeliverableWriter:
                 claims_list,
                 evidence_list,
                 uncertainty_list,
+                change_log_entries,
+                written_files,
+                anchor_stats,
                 report_md,
             )
             agent_override = merge.adopted_contract_fields.get(spec.key)
@@ -370,23 +479,44 @@ class DeliverableWriter:
             "distinct_paragraphs": anchor_stats["distinct_paragraphs"],
             "snapped_quotes": merge.snapped_quotes,
             "rejected_quotes": merge.rejected_quotes,
+            "illegal_pooling_blocked": len(merge.illegal_pooling_alerts),
             "match_threshold": 0.85,
         }
         result_obj["deliverables"] = sorted(set(written_files))
-        result_obj["change_log"] = [
-            {
-                "stage": "deterministic_extraction_and_6axis_audit",
-                "documents": len(bundle.papers),
-                "pairs": len(bundle.pair_audits),
-            }
-        ] + (
-            [{"stage": "agent_synthesis_adopted", "source": merge.source_path, "verified_quotes": merge.verified_quotes}]
-            if merge.adopted
-            else []
-        )
-
+        result_obj.setdefault("change_log", change_log_entries)
         if merge.adopted_answers and "answers" not in result_obj:
             result_obj["answers"] = merge.adopted_answers
+
+        # Independent post-assembly structural self-check before writing final files
+        defects = ResultSelfChecker.check(result_obj, contract_specs, bundle)
+        if defects:
+            result_obj["status"] = RunStatus.PARTIAL.value
+            bundle.status = RunStatus.PARTIAL
+            result_obj["status_reason"] = (
+                f"{result_obj.get('status_reason', '')}; self-check: {'; '.join(defects)}"
+            ).strip("; ")
+            unc_key = "uncertainties" if "uncertainties" in result_obj else "uncertainty"
+            for defect in defects:
+                entry = {
+                    "kind": "self_check_defect",
+                    "item": "result.json",
+                    "detail": defect,
+                    "resolution": "Downgraded status to partial pending resolution",
+                }
+                uncertainty_list.append(entry)
+                if isinstance(result_obj.get(unc_key), list) and entry not in result_obj[unc_key]:
+                    result_obj[unc_key].append(entry)
+
+        # Write post-merge & post-selfcheck synced anomaly-report.json and human-readable run-review.md
+        final_unc_list = (
+            result_obj["uncertainties"]
+            if isinstance(result_obj.get("uncertainties"), list)
+            else (result_obj["uncertainty"] if isinstance(result_obj.get("uncertainty"), list) else uncertainty_list)
+        )
+        anomaly_payload = self._build_anomaly_payload(bundle, merge, final_unc_list)
+        self._write_json(out_dir / "anomaly-report.json", anomaly_payload)
+        review_md = self._render_run_review_markdown(result_obj, bundle, merge, evidence_list, final_unc_list)
+        (out_dir / "run-review.md").write_text(review_md, encoding="utf-8")
 
         serialized_bytes = ResultBudgetCompactor.compact_and_serialize(
             result_obj,
@@ -409,6 +539,10 @@ class DeliverableWriter:
                     "documents": [m.to_dict() for m in bundle.manifest],
                 },
             )
+            self._write_json(
+                work_dir / "agent_tasks.json",
+                self._build_agent_tasks_payload(corpus, bundle, contract_specs, claims_list),
+            )
 
         return result_obj, len(serialized_bytes), result_obj["deliverables"]
 
@@ -429,7 +563,7 @@ class DeliverableWriter:
         merge: AgentMergeSummary,
         contract_specs: list[ContractFieldSpec],
     ) -> dict[str, Any]:
-        base = {
+        base: dict[str, Any] = {
             "case_id": bundle.case_id,
             "schema_version": "common_7field_matrix_v2",
             "field_dictionary": [
@@ -444,6 +578,8 @@ class DeliverableWriter:
             "explicit_unreported_conditions": list(bundle.explicit_unreported_conditions),
             "missing_documents": [m.to_dict() for m in bundle.manifest if not m.readable],
         }
+        if bundle.custom_target_fields:
+            base["requested_target_fields"] = [cf.to_dict() for cf in bundle.custom_target_fields]
         if isinstance(merge.extra_sections.get("comparison_matrix"), dict):
             base = deep_merge_lossless(base, merge.extra_sections["comparison_matrix"])
         cf_override = self._find_contract_override("matrix", merge, contract_specs)
@@ -457,11 +593,12 @@ class DeliverableWriter:
         merge: AgentMergeSummary,
         contract_specs: list[ContractFieldSpec],
     ) -> dict[str, Any]:
-        base = {
+        base: dict[str, Any] = {
             "case_id": bundle.case_id,
             "axes_checked": list(bundle.requested_axes),
             "pooling_decision": bundle.pooling_decision,
             "comparable_subsets": bundle.comparable_subsets,
+            "pooling_inclusion_exclusion": [entry.to_dict() for entry in bundle.pooling_registry],
             "pairwise_audits": [a.to_dict(quote_cap=200) for a in bundle.pair_audits],
             "noncomparable_pairs": [
                 {"pair": [a.doc_a, a.doc_b], "blocking_axes": a.blocking_axes, "caution_axes": a.caution_axes, "summary": a.summary}
@@ -525,15 +662,61 @@ class DeliverableWriter:
         return self._render_synthesis_markdown(bundle, merge, matrix_payload, audit_payload, conflict_payload)
 
     @staticmethod
+    def _build_change_log(bundle: SynthesisBundle, merge: AgentMergeSummary) -> list[dict[str, Any]]:
+        entries: list[dict[str, Any]] = [
+            {
+                "change_id": "C001",
+                "stage": "deterministic_extraction_and_6axis_audit",
+                "files": [m.filename for m in bundle.manifest if m.readable],
+                "documents": len(bundle.papers),
+                "pairs": len(bundle.pair_audits),
+                "tables_parsed": len(bundle.extracted_tables),
+            }
+        ]
+        if merge.adopted:
+            entries.append({
+                "change_id": "C002",
+                "stage": "agent_synthesis_adopted",
+                "source": merge.source_path,
+                "verified_quotes": merge.verified_quotes,
+                "snapped_quotes": merge.snapped_quotes,
+                "rejected_quotes": merge.rejected_quotes,
+            })
+        if merge.rejected_quotes > 0 or merge.illegal_pooling_alerts:
+            entries.append({
+                "change_id": "C003",
+                "stage": "verification_gate_rejections",
+                "rejected_quotes": merge.rejected_quotes,
+                "illegal_pooling_blocked": len(merge.illegal_pooling_alerts),
+            })
+        return entries
+
+    @staticmethod
     def _build_anomaly_payload(
         bundle: SynthesisBundle,
         merge: AgentMergeSummary,
         uncertainty_list: list[dict[str, Any]],
     ) -> dict[str, Any]:
         not_reported_cells: list[dict[str, Any]] = []
+        missing_locations: list[dict[str, Any]] = []
+        status_counts: dict[str, int] = {
+            "reported": 0,
+            "not_reported": 0,
+            "source_conflict": 0,
+            "extraction_failed": 0,
+        }
         for paper in bundle.papers:
             for fname, cell in paper.fields.items():
-                if cell.reporting_state is ReportingState.NOT_REPORTED:
+                if cell.reporting_state is ReportingState.REPORTED:
+                    status_counts["reported"] += 1
+                    if cell.anchor is None or not cell.anchor.verbatim_quote or not cell.anchor.paragraph_id:
+                        missing_locations.append({
+                            "source_document_id": paper.source_document_id,
+                            "field": fname,
+                            "detail": "Reported field lacks verbatim quote or paragraph_id locator",
+                        })
+                elif cell.reporting_state is ReportingState.NOT_REPORTED:
+                    status_counts["not_reported"] += 1
                     not_reported_cells.append({
                         "source_document_id": paper.source_document_id,
                         "field": fname,
@@ -553,6 +736,10 @@ class DeliverableWriter:
                     "paragraph_id": str(stmt.get("paragraph_id") or ""),
                     "verbatim_quote": str(stmt.get("verbatim_quote") or ""),
                 })
+
+        for cf in bundle.custom_target_fields:
+            if cf.field_status in status_counts:
+                status_counts[cf.field_status] += 1
 
         merged_explicit = list(bundle.explicit_unreported_conditions)
         seen_topics = {
@@ -577,8 +764,11 @@ class DeliverableWriter:
                     })
 
         return {
+            "self_reported": True,
+            "note": "Anomalies, unreported conditions, comparability blocks and table/text conflicts detected deterministically and reported transparently.",
             "case_id": bundle.case_id,
             "status": bundle.status.value,
+            "status_counts": status_counts,
             "counts": {
                 "manifest_documents": len(bundle.manifest),
                 "readable_documents": len(bundle.papers),
@@ -587,12 +777,21 @@ class DeliverableWriter:
                 "noncomparable_pairs": sum(1 for a in bundle.pair_audits if not a.allow_quantitative_pooling),
                 "not_reported_cells": len(not_reported_cells),
                 "explicit_unreported_conditions": len(merged_explicit),
+                "tables_extracted": len(bundle.extracted_tables),
+                "table_conflicts": len(bundle.table_conflicts),
+                "value_conflicts": len(bundle.value_conflicts),
+                "missing_locations": len(missing_locations),
                 "conflicts_logged": len(bundle.conflicts),
                 "uncertainties_logged": len(uncertainty_list),
                 "agent_rejected_quotes": merge.rejected_quotes,
+                "illegal_pooling_blocked": len(merge.illegal_pooling_alerts),
             },
             "not_reported_cells": not_reported_cells,
             "explicit_unreported_conditions": merged_explicit,
+            "tables": [t.to_summary_dict() for t in bundle.extracted_tables],
+            "table_conflicts": list(bundle.table_conflicts),
+            "value_conflicts": list(bundle.value_conflicts),
+            "missing_locations": missing_locations,
             "uncertainties_summary": [
                 {"kind": u.get("kind"), "item": u.get("item")} for u in uncertainty_list
             ],
@@ -601,6 +800,7 @@ class DeliverableWriter:
                 for a in bundle.pair_audits
                 if not a.allow_quantitative_pooling
             ],
+            "illegal_pooling_alerts": list(merge.illegal_pooling_alerts),
             "rejected_agent_quotes": merge.rejected_details,
         }
 
@@ -701,6 +901,7 @@ class DeliverableWriter:
                 "kind": "comparability_verdict",
                 "text": audit.summary,
                 "source_id": f"{audit.doc_a}+{audit.doc_b}",
+                "source_document_id": f"{audit.doc_a}+{audit.doc_b}",
                 "location": "pairwise_6axis_audit",
                 "evidence": anchors,
             })
@@ -735,9 +936,11 @@ class DeliverableWriter:
                 return
             by_key[dedup_key] = {
                 "source_document_id": doc_id,
+                "source_id": doc_id,
                 "paragraph_id": pid,
                 "locator": locator,
                 "verbatim_quote": q_clean,
+                "quote": q_clean,
                 "match_score": round(score, 3),
                 "verified": True,
                 "supported_fields": [role_tag],
@@ -816,7 +1019,7 @@ class DeliverableWriter:
 
     @staticmethod
     def _value_for_role(
-        role: str,
+        spec: ContractFieldSpec,
         bundle: SynthesisBundle,
         merge: AgentMergeSummary,
         matrix_payload: dict[str, Any],
@@ -826,11 +1029,19 @@ class DeliverableWriter:
         claims_list: list[dict[str, Any]],
         evidence_list: list[dict[str, Any]],
         uncertainty_list: list[dict[str, Any]],
+        change_log_entries: list[dict[str, Any]],
+        written_files: list[str],
+        anchor_stats: dict[str, int],
         report_md: str,
     ) -> Any:
+        role = spec.semantic_role
         match role:
+            case "status_reason":
+                return bundle.status_reason
             case "matrix":
                 return matrix_payload
+            case "target_fields":
+                return [cf.to_dict() for cf in bundle.custom_target_fields] if bundle.custom_target_fields else matrix_payload
             case "audit":
                 return audit_payload
             case "cards":
@@ -840,19 +1051,101 @@ class DeliverableWriter:
             case "claims":
                 return claims_list
             case "answers":
-                return merge.adopted_answers or [
+                if merge.adopted_answers:
+                    return merge.adopted_answers
+                if bundle.custom_target_fields:
+                    return [cf.to_dict() for cf in bundle.custom_target_fields]
+                return [
                     {
                         "question": bundle.question,
                         "answer": merge.adopted_summary or bundle.executive_summary,
+                        "status": bundle.status.value,
                         "evidence": evidence_list[:4],
                     }
                 ]
+            case "questions":
+                return list(bundle.open_questions) or [bundle.question]
+            case "unanswered":
+                unans = [
+                    {
+                        "item": u.get("item", ""),
+                        "reason": u.get("detail", ""),
+                        "resolution": u.get("resolution", ""),
+                    }
+                    for u in uncertainty_list
+                    if any(tok in str(u.get("kind") or "") for tok in ("missing", "not_reported", "unattached", "block"))
+                ]
+                return unans
             case "evidence":
                 return evidence_list
+            case "evidence_map":
+                return [
+                    {
+                        "card_id": c.card_id,
+                        "source_document_id": c.source_document_id,
+                        "claim": cut_word_boundary(c.claim, 160),
+                        "anchors": [a.to_dict(quote_cap=160) for a in c.anchors[:2]],
+                    }
+                    for c in bundle.evidence_cards
+                ]
             case "uncertainties":
                 return uncertainty_list
             case "report":
                 return merge.adopted_deliverable or cut_word_boundary(report_md, 2400)
+            case "coverage":
+                return bundle.coverage_info
+            case "preserved":
+                return bundle.preserved_anchors
+            case "change_log":
+                return change_log_entries
+            case "source":
+                return {
+                    "files": [m.filename for m in bundle.manifest if m.readable],
+                    "documents": [m.source_document_id for m in bundle.manifest],
+                    "characters": sum(m.char_count for m in bundle.manifest),
+                }
+            case "editable_sources":
+                return [
+                    {
+                        "path": m.filename,
+                        "source_document_id": m.source_document_id,
+                        "readable": m.readable,
+                        "backend": m.extraction_backend,
+                    }
+                    for m in bundle.manifest
+                ]
+            case "exports":
+                return [{"filename": fn, "status": "produced"} for fn in sorted(set(written_files))]
+            case "compliance_checks":
+                return {
+                    "status": "not_applicable",
+                    "checks": [],
+                    "note": "Reading comparison track produces structured JSON/CSV/Markdown tables rather than visual print exports.",
+                }
+            case "quality":
+                return {
+                    "documents_read": len(bundle.papers),
+                    "paragraphs_read": bundle.coverage_info.get("paragraphs_read", 0),
+                    "claims_extracted": len(claims_list),
+                    "evidence_items": len(evidence_list),
+                    "verified_quotes": anchor_stats["total_verified_anchors"] + merge.verified_quotes,
+                    "rejected_quotes": merge.rejected_quotes,
+                }
+            case "tables":
+                return [t.to_summary_dict() for t in bundle.extracted_tables]
+            case "figures":
+                return [a for a in bundle.preserved_anchors if a.get("kind") == "figures"]
+            case "references":
+                return [a for a in bundle.preserved_anchors if a.get("kind") == "citations"]
+            case "glossary":
+                return [{"field": f.key, "title": f.title, "scope": f.scope} for f in COMMON_FIELD_SPECS]
+            case "metadata":
+                return {
+                    "skill": "multidoc-synthesis-matrix",
+                    "version": "2.2.0",
+                    "deterministic": True,
+                    "documents_indexed": len(bundle.papers),
+                }
             case "result_overview":
                 compact_rows = [
                     {
@@ -874,6 +1167,7 @@ class DeliverableWriter:
                     "summary": merge.adopted_summary or bundle.executive_summary,
                     "pooling_decision": bundle.pooling_decision,
                     "comparable_subsets": bundle.comparable_subsets,
+                    "pooling_inclusion_exclusion": [e.to_dict() for e in bundle.pooling_registry],
                     "full_matrix_artifact": "comparison-matrix.json",
                     "comparison_matrix_rows": compact_rows,
                     "pairwise_verdicts": [
@@ -888,10 +1182,23 @@ class DeliverableWriter:
                     "conflicts": conflict_payload["conflicts"],
                 }
             case _:
+                k_low = spec.key.lower()
+                if k_low.endswith(("s", "_list", "_records", "_items")):
+                    return [
+                        {
+                            "source_document_id": p.source_document_id,
+                            "summary": str(p.fields["main_conclusion"].value or p.title),
+                            "metric": p.fields["evaluation_metric"].value,
+                        }
+                        for p in bundle.papers
+                    ]
+                if any(tok in k_low for tok in ("map", "dict", "index")):
+                    return {p.source_document_id: str(p.fields["evaluation_metric"].value or "not_reported") for p in bundle.papers}
                 return {
                     "summary": merge.adopted_summary or bundle.executive_summary,
                     "pooling_decision": bundle.pooling_decision,
                     "documents": [p.source_document_id for p in bundle.papers],
+                    "coverage": bundle.coverage_info,
                 }
 
     @staticmethod
@@ -918,6 +1225,33 @@ class DeliverableWriter:
         return "\n".join(lines) + "\n"
 
     @staticmethod
+    def _render_matrix_csv(matrix_payload: dict[str, Any]) -> str:
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        writer.writerow([
+            "source_document_id", "filename", "field", "reporting_state",
+            "value", "unit", "paragraph_id", "locator", "verbatim_quote", "note",
+        ])
+        for row in matrix_payload.get("rows", []):
+            did = row.get("source_document_id", "")
+            fname_doc = row.get("filename", "")
+            for field_name, cell in (row.get("fields") or {}).items():
+                val_str = "" if cell.get("value") is None else str(cell.get("value"))
+                writer.writerow([
+                    did,
+                    fname_doc,
+                    field_name,
+                    cell.get("reporting_state", ""),
+                    val_str,
+                    cell.get("unit") or "",
+                    cell.get("paragraph_id") or "",
+                    cell.get("locator") or "",
+                    cell.get("verbatim_quote") or "",
+                    cell.get("note") or "",
+                ])
+        return buf.getvalue()
+
+    @staticmethod
     def _render_synthesis_markdown(
         bundle: SynthesisBundle,
         merge: AgentMergeSummary,
@@ -935,8 +1269,16 @@ class DeliverableWriter:
             f"- **Pooling Policy**: `{bundle.pooling_decision}`",
             f"- **Comparable Subsets**: `{bundle.comparable_subsets}`",
             "",
-            "## 6-Axis Comparability Precheck",
+            "## Pooling Inclusion & Exclusion Registry",
+            "| Document ID | Disposition | Subset | Blocking Axes | Rationale |",
+            "|---|---|---|---|---|",
         ]
+        for entry in bundle.pooling_registry:
+            lines.append(
+                f"| {entry.source_document_id} | {entry.disposition} | {entry.subset_id or '-'} | "
+                f"{', '.join(entry.blocking_axes) or '-'} | {entry.rationale} |"
+            )
+        lines.extend(["", "## 6-Axis Comparability Precheck"])
         if not bundle.pair_audits:
             lines.append("- Pairwise comparability not applicable (< 2 readable documents).")
         for audit in bundle.pair_audits:
@@ -960,6 +1302,13 @@ class DeliverableWriter:
             )
         lines.append("")
 
+        if bundle.extracted_tables or bundle.table_conflicts or bundle.value_conflicts:
+            lines.append("## Tabular Audit & Cross-Check")
+            lines.append(f"- Tables parsed: {len(bundle.extracted_tables)} | Intra-table conflicts: {len(bundle.table_conflicts)} | Prose-vs-table conflicts: {len(bundle.value_conflicts)}")
+            for vc in bundle.value_conflicts[:6]:
+                lines.append(f"- Value conflict ({vc.get('source_document_id')} / {vc.get('table_id')}): prose={vc.get('text_value')} vs table={vc.get('table_value')}")
+            lines.append("")
+
         if merge.adopted_deliverable:
             lines.append("## Agent Synthesis Notes")
             lines.append(merge.adopted_deliverable)
@@ -969,6 +1318,63 @@ class DeliverableWriter:
         for note in bundle.uncertainties:
             lines.append(f"- `{note.kind}` ({note.item}): {note.detail} -> {note.resolution}")
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _render_run_review_markdown(
+        result_obj: dict[str, Any],
+        bundle: SynthesisBundle,
+        merge: AgentMergeSummary,
+        evidence_list: list[dict[str, Any]],
+        uncertainty_list: list[dict[str, Any]],
+    ) -> str:
+        lines = [
+            f"# Run Review & Evidence Index — {bundle.case_id}",
+            "",
+            f"- Status: `{result_obj.get('status')}`",
+            f"- Reason: {result_obj.get('status_reason', '')}",
+            f"- Readable documents: {len(bundle.papers)} / {len(bundle.manifest)}",
+            f"- Pooling decision: `{bundle.pooling_decision}`",
+            f"- Distinct verified anchors: {len(evidence_list)}",
+            f"- Uncertainties logged: {len(uncertainty_list)}",
+            f"- Agent synthesis adopted: `{merge.adopted}` (verified_quotes={merge.verified_quotes}, rejected_quotes={merge.rejected_quotes})",
+            "",
+            "## Document Coverage",
+        ]
+        for m in bundle.manifest:
+            lines.append(
+                f"- `{m.source_document_id}` ({m.filename}): readable={m.readable}, paras={m.paragraph_count}, "
+                f"sha12={m.content_sha12 or '-'}, backend={m.extraction_backend}" + (f", issue={m.issue}" if m.issue else "")
+            )
+        lines.extend(["", "## Verbatim Evidence Index"])
+        for ev in evidence_list[:80]:
+            lines.append(
+                f"- **{ev.get('paragraph_id', '')}** (`{ev.get('source_document_id', '')}` | {ev.get('locator', '')}): "
+                f"\"{ev.get('verbatim_quote', '')}\""
+            )
+        lines.extend(["", "## Uncertainty & Boundary Register"])
+        for u in uncertainty_list[:60]:
+            lines.append(f"- `[{u.get('kind')}]` **{u.get('item')}**: {u.get('detail')} -> {u.get('resolution')}")
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _build_agent_tasks_payload(
+        corpus: LoadedCorpus,
+        bundle: SynthesisBundle,
+        contract_specs: list[ContractFieldSpec],
+        claims_list: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        return {
+            "case_id": bundle.case_id,
+            "question": bundle.question,
+            "contract_keys": [s.key for s in contract_specs],
+            "contract_semantics": {s.key: s.semantic_role for s in contract_specs},
+            "documents": [m.to_dict() for m in bundle.manifest],
+            "open_questions": list(bundle.open_questions),
+            "evidence_anchors": [p.to_brief_dict(quote_limit=220) for p in corpus.paragraphs[:120]],
+            "draft_claims": claims_list[:15],
+            "write_target": "/app/work/agent_synthesis.json",
+            "verification_rule": "Every quote must match raw source text at >= 0.85 similarity (prefer exact copy from stage_brief.md without ellipsis).",
+        }
 
     @staticmethod
     def _render_stage_brief(
@@ -982,13 +1388,14 @@ class DeliverableWriter:
             f"- Status (deterministic): `{bundle.status.value}` | Pooling: `{bundle.pooling_decision}`",
             f"- Contract keys: `{[s.key for s in contract_specs]}`",
             f"- Path-type keys: `{[s.key for s in contract_specs if s.is_path]}`",
+            f"- Tables extracted: `{len(bundle.extracted_tables)}` | Target fields: `{len(bundle.custom_target_fields)}`",
             "",
             "## Official Document Manifest & Exact Verbatim Anchors",
         ]
         for mdoc in bundle.manifest:
             lines.append(
                 f"- `{mdoc.source_document_id}` ({mdoc.filename}): readable={mdoc.readable}, "
-                f"paras={mdoc.paragraph_count}, backend={mdoc.extraction_backend}"
+                f"paras={mdoc.paragraph_count}, sha12={mdoc.content_sha12 or '-'}, backend={mdoc.extraction_backend}"
                 + (f", issue={mdoc.issue}" if mdoc.issue else "")
             )
             for para in corpus.paragraphs_by_doc.get(mdoc.source_document_id, [])[:5]:
@@ -1026,24 +1433,20 @@ class ResultBudgetCompactor:
         bundle: SynthesisBundle,
         byte_limit: int = RESULT_BYTE_LIMIT,
     ) -> bytes:
-        # Tier 0: pretty JSON if comfortably under budget
         pretty = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         if len(pretty) <= byte_limit - 1000:
             return pretty
 
-        # Tier 1: compact JSON
         work = copy.deepcopy(payload)
         raw = cls._dump_compact(work)
         if len(raw) <= byte_limit:
             return raw
 
-        # Tier 2: word-boundary shorten long strings (NEVER mid-word, NEVER adding "...")
         cls._trim_strings_word_safe(work, quote_cap=140, text_cap=300)
         raw = cls._dump_compact(work)
         if len(raw) <= byte_limit:
             return raw
 
-        # Tier 3: compact non-protected large inline arrays first while keeping deliverables/verification intact
         for aux_key, cap in (("conflict_attribution", 8), ("change_log", 4), ("evidence", 16), ("uncertainty", 12)):
             if len(raw) <= byte_limit:
                 break
@@ -1051,15 +1454,12 @@ class ResultBudgetCompactor:
                 work[aux_key] = work[aux_key][:cap]
                 raw = cls._dump_compact(work)
 
-        # Tier 4: progressively bound collection sizes on word boundaries
         for list_cap, str_cap in ((10, 220), (6, 160)):
             if len(raw) <= byte_limit:
                 break
             cls._trim_collections_word_safe(work, list_cap=list_cap, str_cap=str_cap)
             raw = cls._dump_compact(work)
 
-        # Tier 5 (Critical for 5-20 doc inline contracts): replace oversized protected inline payloads with
-        # compact structured digests preserving ALL document IDs, counts, pooling_decision & full_artifact pointers!
         if len(raw) > byte_limit:
             for key in list(work.keys()):
                 if len(raw) <= byte_limit:
@@ -1078,7 +1478,6 @@ class ResultBudgetCompactor:
                     work[key] = cls._make_compact_digest(role, key, val, bundle)
                     raw = cls._dump_compact(work)
 
-        # Tier 6 (Final guarantee for extreme 18-25+ doc inline contracts): tighten secondary lists cleanly
         if len(raw) > byte_limit:
             cls._tighten_extreme_payload(work, protected_keys, bundle, byte_limit)
             raw = cls._dump_compact(work)
@@ -1169,7 +1568,6 @@ class ResultBudgetCompactor:
         bundle: SynthesisBundle,
         byte_limit: int,
     ) -> None:
-        # Compact document_manifest to concise ID/readability records first
         if isinstance(work.get("document_manifest"), list) and len(work["document_manifest"]) > 4:
             work["document_manifest"] = [
                 {"source_document_id": m.source_document_id, "readable": m.readable, "paragraphs": m.paragraph_count}
@@ -1200,7 +1598,6 @@ class ResultBudgetCompactor:
                 "full_artifact": "conflict-analysis.json",
             }
 
-        # Trim evidence / uncertainty while preserving non-empty anchored entries & full_artifact pointers
         for list_cap in (6, 4, 2):
             if len(cls._dump_compact(work)) <= byte_limit:
                 return
@@ -1209,7 +1606,6 @@ class ResultBudgetCompactor:
                     work[key] = work[key][:list_cap]
             cls._trim_collections_word_safe(work, list_cap=list_cap, str_cap=110)
 
-        # Last resort: slim down any remaining large non-protected key (never dropping deliverables/verification/protected!)
         must_keep = protected_keys | {
             "case_id",
             "status",

@@ -1,4 +1,4 @@
-"""Declarative 7-field extraction, 6-axis comparability precheck and conflict reconciliation."""
+"""Declarative 7-field extraction, 6-axis comparability precheck, pooling registry and conflict reconciliation."""
 
 from __future__ import annotations
 
@@ -21,11 +21,17 @@ from .schema_models import (
     PairAudit,
     PaperRecord,
     ParagraphRecord,
+    PoolingRegistryEntry,
     ReportingState,
     RunStatus,
     SynthesisBundle,
     UncertaintyNote,
     cut_word_boundary,
+)
+from .table_and_field_auditor import (
+    CoverageAndAnchorBuilder,
+    TabularInspector,
+    TargetFieldMatcher,
 )
 
 
@@ -38,14 +44,19 @@ class PatternEntry:
 
 POLLUTANT_OR_SUBSTRATE_TABLE: tuple[PatternEntry, ...] = (
     PatternEntry("methylene_blue", "Methylene Blue (MB)", re.compile(r"(?<![a-z])(?:methylene\s+blue|mb)(?![a-z])", re.I)),
-    PatternEntry("rhodamine_b", "Rhodamine B (RhB)", re.compile(r"(?<![a-z])(?:rhodamine\s*b|rhb)(?![a-z])", re.I)),
+    PatternEntry("rhodamine_b", "Rhodamine B (RhB)", re.compile(r"(?<![a-z])(?:rhodamine\s*b|rh-?b)(?![a-z])", re.I)),
     PatternEntry("methyl_orange", "Methyl Orange (MO)", re.compile(r"(?<![a-z])(?:methyl\s+orange|mo)(?![a-z])", re.I)),
     PatternEntry("congo_red", "Congo Red (CR)", re.compile(r"(?<![a-z])(?:congo\s+red)(?![a-z])", re.I)),
+    PatternEntry("acid_orange_7", "Acid Orange 7 (AO7)", re.compile(r"(?<![a-z])(?:acid\s+orange\s*7|ao7)(?![a-z])", re.I)),
     PatternEntry("crystal_violet", "Crystal Violet (CV)", re.compile(r"(?<![a-z])(?:crystal\s+violet)(?![a-z])", re.I)),
     PatternEntry("tetracycline", "Tetracycline (TC)", re.compile(r"(?<![a-z])(?:tetracycline)(?![a-z])", re.I)),
+    PatternEntry("ciprofloxacin", "Ciprofloxacin (CIP)", re.compile(r"(?<![a-z])(?:ciprofloxacin|cip)(?![a-z])", re.I)),
     PatternEntry("sulfamethoxazole", "Sulfamethoxazole (SMX)", re.compile(r"(?<![a-z])(?:sulfamethoxazole|smx)(?![a-z])", re.I)),
     PatternEntry("bisphenol_a", "Bisphenol A (BPA)", re.compile(r"(?<![a-z])(?:bisphenol\s*a|bpa)(?![a-z])", re.I)),
+    PatternEntry("chromium_vi", "Cr(VI)", re.compile(r"Cr\s*\(\s*VI\s*\)|hexavalent\s+chromium", re.I)),
     PatternEntry("phenol", "Phenol", re.compile(r"(?<![a-z])phenol(?![a-z])", re.I)),
+    PatternEntry("co2_substrate", "CO2 reduction", re.compile(r"\bCO2(?:RR)?\b|carbon\s+dioxide\s+reduction", re.I)),
+    PatternEntry("water_splitting", "H2O/H2 evolution", re.compile(r"\b(?:HER|OER|water\s+splitting|hydrogen\s+evolution)\b", re.I)),
     PatternEntry("litfsi", "LiTFSI salt system", re.compile(r"\bLiTFSI\b", re.I)),
     PatternEntry("liclo4", "LiClO4 salt system", re.compile(r"\bLiClO4\b", re.I)),
     PatternEntry("lipf6", "LiPF6 electrolyte", re.compile(r"\bLiPF6\b", re.I)),
@@ -55,6 +66,8 @@ POLLUTANT_OR_SUBSTRATE_TABLE: tuple[PatternEntry, ...] = (
     PatternEntry("mmlu", "MMLU", re.compile(r"\bMMLU\b")),
     PatternEntry("gsm8k", "GSM8K", re.compile(r"\bGSM8K\b", re.I)),
     PatternEntry("squad", "SQuAD", re.compile(r"\bSQuAD(?:\s*2\.0)?\b", re.I)),
+    PatternEntry("glue", "GLUE", re.compile(r"\b(?:Super)?GLUE\b")),
+    PatternEntry("humaneval", "HumanEval", re.compile(r"\bHumanEval\b", re.I)),
 )
 
 MATERIAL_BASE_TABLE: tuple[PatternEntry, ...] = (
@@ -62,19 +75,26 @@ MATERIAL_BASE_TABLE: tuple[PatternEntry, ...] = (
     PatternEntry("g_c3n4", "g-C3N4", re.compile(r"\bg-?C3N4\b|graphitic\s+carbon\s+nitride", re.I)),
     PatternEntry("zno", "ZnO", re.compile(r"\bZnO\b|zinc\s+oxide", re.I)),
     PatternEntry("biobr", "BiOBr", re.compile(r"\bBiOBr\b", re.I)),
+    PatternEntry("bivo4", "BiVO4", re.compile(r"\bBiVO4\b", re.I)),
     PatternEntry("wo3", "WO3", re.compile(r"\bWO3\b", re.I)),
+    PatternEntry("cds", "CdS", re.compile(r"\bCdS\b")),
+    PatternEntry("fe3o4", "Fe3O4", re.compile(r"\bFe3O4\b")),
     PatternEntry("llzo", "LLZO", re.compile(r"\bLLZO\b|Li7La3Zr2O12", re.I)),
     PatternEntry("latp", "LATP", re.compile(r"\bLATP\b|Li1\.3Al0\.3Ti1\.7", re.I)),
     PatternEntry("lagp", "LAGP", re.compile(r"\bLAGP\b", re.I)),
+    PatternEntry("nmc", "NMC cathode", re.compile(r"\bNMC(?:811|622|532|111)?\b")),
+    PatternEntry("lfp", "LiFePO4 (LFP)", re.compile(r"\b(?:LiFePO4|LFP)\b")),
     PatternEntry("biochar", "Biochar", re.compile(r"\bbiochar\b", re.I)),
     PatternEntry("graphene", "Graphene/GO", re.compile(r"\b(?:graphene|rGO|GO)\b")),
     PatternEntry("mof", "MOF", re.compile(r"\b(?:MOF|ZIF-8|UiO-66|MIL-101)\b")),
+    PatternEntry("perovskite", "Perovskite", re.compile(r"\bperovskite\b", re.I)),
     PatternEntry("electrode", "Electrode", re.compile(r"\b(?:electrode|cathode|anode)\b", re.I)),
 )
 
 MORPHOLOGY_MODIFIERS: tuple[str, ...] = (
     "anatase", "rutile", "brookite", "p25", "mesoporous", "nanoparticles",
     "nanorods", "nanosheets", "peo", "pvdf", "doped", "hollow", "core-shell",
+    "ag-modified", "single-atom", "hierarchical",
 )
 
 WORD_TO_INT: dict[str, int] = {
@@ -158,7 +178,6 @@ class CommonFieldExtractor:
         refs = self._flatten_sentences(paras)
         fallback_para = paras[0] if paras else ParagraphRecord("P000", doc_id, filename, "none", "")
 
-        # Detect material, modifier, target substrate/pollutant and task family
         mat_family, mat_display = self._detect_from_table(full_text, MATERIAL_BASE_TABLE)
         modifiers = [m for m in MORPHOLOGY_MODIFIERS if re.search(rf"\b{re.escape(m)}\b", full_text, re.I)]
         sub_key, sub_display = self._detect_from_table(full_text, POLLUTANT_OR_SUBSTRATE_TABLE)
@@ -167,7 +186,7 @@ class CommonFieldExtractor:
         # 1. research_object
         obj_ref, _ = self._first_match(
             refs,
-            re.compile(r"TiO2|LLZO|LATP|catalyst|electrolyte|electrode|degradation|photolysis|adsorption|benchmark|study", re.I),
+            re.compile(r"TiO2|LLZO|LATP|catalyst|electrolyte|electrode|degradation|photolysis|adsorption|benchmark|cohort|alloy|study", re.I),
         )
         obj_parts = [p for p in (" ".join(modifiers[:2]).strip(), mat_display) if p]
         obj_core = " ".join(obj_parts) if obj_parts else (cut_word_boundary(title, 90) if title else "")
@@ -184,7 +203,7 @@ class CommonFieldExtractor:
             attributes={"task_domain": task_family, "material_family": mat_family or None, "target_substrate": sub_key or None},
         )
 
-        # 2. data_source (sample/solution provenance + cohort size n + replicates)
+        # 2. data_source
         rep_val, rep_n, rep_ref, rep_state, rep_note = self._extract_data_source(refs, full_text, sub_display)
         f_data = FieldEntry(
             field_name="data_source",
@@ -198,16 +217,16 @@ class CommonFieldExtractor:
             attributes={"replicate_n": rep_n},
         )
 
-        # 3. method_setting (loading/dosage, thickness, synthesis/model, baseline)
+        # 3. method_setting
         f_method, dosage_info = self._extract_method_setting(refs, fallback_para, mat_display, modifiers)
 
-        # 4. experimental_condition (concentration, temp, wavelength/light, duration, cycling)
+        # 4. experimental_condition
         f_cond, cond_signals = self._extract_experimental_condition(refs, fallback_para)
 
-        # 5. evaluation_metric (strict separation of omitted vs reported metrics!)
+        # 5. evaluation_metric
         f_metric, metric_signals = self._extract_evaluation_metric(refs, fallback_para)
 
-        # 6. main_conclusion (preserve author directional claim + conditional qualifiers)
+        # 6. main_conclusion
         f_concl = self._extract_main_conclusion(refs, fallback_para)
 
         # 7. limitation & explicit unreported statements
@@ -261,14 +280,20 @@ class CommonFieldExtractor:
             return "photocatalytic_pollutant_degradation"
         if any(k in low for k in ("solid electrolyte", "ionic conductivity", "area-specific resistance", "llzo", "latp")):
             return "solid_state_electrolyte_characterization"
-        if any(k in low for k in ("cycling stability", "initial capacity", "cycles at", "coulombic efficiency", "electrode")):
+        if any(k in low for k in ("cycling stability", "initial capacity", "cycles at", "coulombic efficiency", "specific capacity", "electrode")):
             return "electrochemical_cycling_performance"
-        if any(k in low for k in ("adsorption", "isotherm", "langmuir", "freundlich")):
+        if any(k in low for k in ("overpotential", "tafel slope", "faradaic efficiency", "hydrogen evolution", "co2 reduction", "electrocataly")):
+            return "electrocatalysis_evaluation"
+        if any(k in low for k in ("adsorption", "isotherm", "langmuir", "freundlich", "adsorption capacity")):
             return "adsorption_removal"
-        if any(k in low for k in ("randomized", "hazard ratio", "cohort", "patients", "placebo", "clinical trial")):
+        if any(k in low for k in ("randomized", "hazard ratio", "cohort", "patients", "placebo", "clinical trial", "odds ratio")):
             return "clinical_outcome_study"
-        if any(k in low for k in ("accuracy", "f1", "benchmark", "dataset", "transformer", "fine-tuning")):
+        if any(k in low for k in ("accuracy", "f1", "bleu", "rouge", "benchmark", "dataset", "transformer", "fine-tuning")):
             return "ml_benchmark_evaluation"
+        if any(k in low for k in ("tensile strength", "young's modulus", "yield strength", "fracture toughness", "elongation")):
+            return "mechanical_property_testing"
+        if any(k in low for k in ("conversion", "selectivity", "turnover frequency", "heterogeneous catal")):
+            return "heterogeneous_catalysis"
         return "empirical_study"
 
     def _build_entry(
@@ -303,7 +328,7 @@ class CommonFieldExtractor:
         provenance = self._infer_sample_provenance(full_text, sub_display)
         err_m = re.search(r"error\s+(?:was\s+)?(?:below|<|<=|±|\+/-)\s*\d+(?:\.\d+)?\s*%", full_text, re.I)
 
-        n_rx = re.compile(r"\b[nN]\s*=\s*(\d+)\b(?:\s*(replicates?|samples?|cells?|trials?|batches?|patients?))?")
+        n_rx = re.compile(r"\b[nN]\s*=\s*(\d+)\b(?:\s*(replicates?|samples?|cells?|trials?|batches?|patients?|subjects?))?")
         ref_n, m_n = self._first_match(refs, n_rx)
         if ref_n and m_n:
             num = int(m_n.group(1))
@@ -333,7 +358,7 @@ class CommonFieldExtractor:
             )
             return None, None, omission_ref, ReportingState.NOT_REPORTED, note_txt
 
-        ds_ref, _ = self._first_match(refs, re.compile(r"dataset|corpus|table\s+\d+|samples?\s+from|collected\s+from", re.I))
+        ds_ref, _ = self._first_match(refs, re.compile(r"dataset|corpus|table\s+\d+|samples?\s+from|collected\s+from|cohort", re.I))
         if ds_ref:
             return cut_word_boundary(ds_ref.text, 140), None, ds_ref, ReportingState.REPORTED, "sample/replicate count n not explicitly stated"
         if provenance:
@@ -370,7 +395,11 @@ class CommonFieldExtractor:
             re.I,
         )
         thick_rx = re.compile(r"\b(\d+(?:\.\d+)?)\s*(µm|um|mm)\s*(?:thick|thickness|membrane|pellet|film)?", re.I)
-        model_rx = re.compile(r"pseudo[- ]first[- ]order|Langmuir|Freundlich|EIS|electrochemical\s+impedance|symmetric\s+Li\|Li", re.I)
+        model_rx = re.compile(
+            r"pseudo[- ]first[- ]order|Langmuir|Freundlich|EIS|electrochemical\s+impedance|symmetric\s+Li\|Li|"
+            r"double-blind|randomized|transformer|baseline|control\s+group",
+            re.I,
+        )
         omit_load = self._find_omission_for(refs, re.compile(r"loading|dosage|dose|thickness|catalyst\s+mass", re.I))
 
         ref_d, m_d = self._first_match(refs, dosage_rx)
@@ -434,14 +463,16 @@ class CommonFieldExtractor:
         fallback_para: ParagraphRecord,
     ) -> tuple[FieldEntry, dict[str, Any]]:
         conc_rx = re.compile(r"\b(\d+(?:\.\d+)?)\s*(mg/[Ll]|ppm|mol/[Ll]|mM|µM|uM)\b")
-        temp_rx = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:°C|degC|K)\b")
+        temp_rx = re.compile(r"\b(\d+(?:\.\d+)?)\s*(?:°C|℃|degC|K)\b")
+        ph_rx = re.compile(r"\bpH\s*[=:~]?\s*(\d+(?:\.\d+)?)\b")
         wave_rx = re.compile(r"\b(\d{3,4})\s*nm\s*(UV-A|UV-B|UV-C|UV|visible)?", re.I)
         light_rx = re.compile(r"\b(UV-A|UV\s+light|visible\s+Xe\s+lamp|Xe\s+lamp|visible\s+light|simulated\s+sunlight)\b", re.I)
-        dur_rx = re.compile(r"(?:for|after|under|over)\s+(\d+(?:\.\d+)?)\s*(min|h|hr|hours)\b", re.I)
+        dur_rx = re.compile(r"(?:for|after|under|over)\s+(\d+(?:\.\d+)?)\s*(min|h|hr|hours|days)\b", re.I)
         cyc_rx = re.compile(r"\b(\d+)\s*cycles?\b(?:[^.]{0,30}?\bat\s+(\d+(?:\.\d+)?)\s*(A/g|mA/g|mA/cm2|C))?", re.I)
 
         r_conc, m_conc = self._first_match(refs, conc_rx)
         r_temp, m_temp = self._first_match(refs, temp_rx)
+        r_ph, m_ph = self._first_match(refs, ph_rx)
         r_wave, m_wave = self._first_match(refs, wave_rx)
         r_light, m_light = self._first_match(refs, light_rx)
         r_dur, m_dur = self._first_match(refs, dur_rx)
@@ -451,6 +482,7 @@ class CommonFieldExtractor:
         sig: dict[str, Any] = {
             "concentration": None,
             "temperature_c": None,
+            "ph_value": None,
             "irradiation": None,
             "duration_min": None,
             "cycles": None,
@@ -463,6 +495,9 @@ class CommonFieldExtractor:
         if m_temp:
             sig["temperature_c"] = float(m_temp.group(1))
             cond_items.append(f"temperature {m_temp.group(0)}")
+        if m_ph:
+            sig["ph_value"] = float(m_ph.group(1))
+            cond_items.append(f"pH {m_ph.group(1)}")
         if m_wave:
             irrad = f"{m_wave.group(1)} nm {(m_wave.group(2) or '').strip()}".strip()
             sig["irradiation"] = irrad
@@ -473,7 +508,12 @@ class CommonFieldExtractor:
         if m_dur:
             val_d = float(m_dur.group(1))
             unit_d = m_dur.group(2).lower()
-            sig["duration_min"] = val_d * 60.0 if unit_d in ("h", "hr", "hours") else val_d
+            if unit_d in ("h", "hr", "hours"):
+                sig["duration_min"] = val_d * 60.0
+            elif unit_d == "days":
+                sig["duration_min"] = val_d * 1440.0
+            else:
+                sig["duration_min"] = val_d
             cond_items.append(f"duration {m_dur.group(1)} {m_dur.group(2)}")
         if m_cyc:
             sig["cycles"] = int(m_cyc.group(1))
@@ -483,7 +523,7 @@ class CommonFieldExtractor:
                 c_txt += f" at {sig['current_density']}"
             cond_items.append(c_txt)
 
-        anchor_ref = r_conc or r_temp or r_wave or r_light or r_dur or r_cyc
+        anchor_ref = r_conc or r_temp or r_ph or r_wave or r_light or r_dur or r_cyc
         unit_out = m_conc.group(2) if m_conc else ("°C" if m_temp else (m_dur.group(2) if m_dur else None))
         entry = self._build_entry(
             "experimental_condition",
@@ -500,7 +540,6 @@ class CommonFieldExtractor:
         refs: list[SentenceRef],
         fallback_para: ParagraphRecord,
     ) -> tuple[FieldEntry, dict[str, Any]]:
-        # Ordered high-specificity metric detectors (preventing omitted phrases from firing)
         rate_rx = re.compile(r"rate\s+constant[^.,;]{0,50}?\b(\d+(?:\.\d+)?)\s*(min\^-?1|h\^-?1|s\^-?1)", re.I)
         cond_rx = re.compile(
             r"ionic\s+conductivity[^.,;]{0,50}?\b(\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(mS/cm|S/cm|S\s*cm\^-?1)",
@@ -510,17 +549,29 @@ class CommonFieldExtractor:
             r"(?:area[- ]specific\s+resistance|ASR)[^.,;]{0,40}?\b(\d+(?:\.\d+)?)\s*(ohm[·*]cm\^?2|Ω[·*]cm\^?2|ohm\s*cm2)",
             re.I,
         )
+        spec_cap_rx = re.compile(r"(?:specific\s+capacity|discharge\s+capacity)[^.,;]{0,40}?\b(\d+(?:\.\d+)?)\s*(mAh/g|mAh\s*g\^-?1)", re.I)
+        adsorp_rx = re.compile(r"(?:adsorption\s+capacity|q_?max|q_?e)[^.,;]{0,40}?\b(\d+(?:\.\d+)?)\s*(mg/g|mmol/g)", re.I)
+        h2_rx = re.compile(r"(?:evolution\s+rate|yield\s+rate|production\s+rate)[^.,;]{0,40}?\b(\d+(?:\.\d+)?)\s*(umol/g/h|µmol/g/h|mmol/g/h)", re.I)
+        overpot_rx = re.compile(r"overpotential[^.,;]{0,40}?\b(\d+(?:\.\d+)?)\s*(mV)\b", re.I)
+        strength_rx = re.compile(r"(?:tensile\s+strength|yield\s+strength|modulus)[^.,;]{0,40}?\b(\d+(?:\.\d+)?)\s*(MPa|GPa)\b", re.I)
+        clin_rx = re.compile(r"\b(hazard\s+ratio|odds\s+ratio|risk\s+ratio|HR|OR|RR|IC50|EC50)\b[^.,;]{0,25}?\b(\d+(?:\.\d+)?)\s*(nM|µM|uM|mg/L)?", re.I)
         ret_rx = re.compile(r"retained\s+(\d+(?:\.\d+)?)\s*%\s*of\s+(?:its\s+)?initial\s+capacity", re.I)
         rem_rx = re.compile(
-            r"(?:achieved|reached|exhibited|showed|obtained)[^.,;]{0,35}?\b(\d+(?:\.\d+)?)\s*%\s*(?:[A-Za-z0-9\-]+\s+)?(?:degradation|removal|efficiency|conversion)",
+            r"(?:achieved|reached|exhibited|showed|obtained)[^.,;]{0,35}?\b(\d+(?:\.\d+)?)\s*%\s*(?:[A-Za-z0-9\-]+\s+)?(?:degradation|removal|efficiency|conversion|selectivity|yield)",
             re.I,
         )
-        ml_rx = re.compile(r"\b(accuracy|F1(?:-score)?|AUC(?:-ROC)?|RMSE|MAE)\b[^.,;]{0,25}?\b(\d+(?:\.\d+)?)\s*(%)?", re.I)
+        ml_rx = re.compile(r"\b(accuracy|F1(?:-score)?|AUC(?:-ROC)?|BLEU|ROUGE(?:-[12L])?|RMSE|MAE)\b[^.,;]{0,25}?\b(\d+(?:\.\d+)?)\s*(%)?", re.I)
 
         detectors: tuple[tuple[str, str, re.Pattern[str]], ...] = (
             ("kinetic_rate_constant", "inverse_time", rate_rx),
             ("ionic_conductivity", "conductivity", cond_rx),
             ("area_specific_resistance", "area_resistance", asr_rx),
+            ("specific_capacity", "gravimetric_capacity", spec_cap_rx),
+            ("adsorption_capacity", "adsorption_capacity", adsorp_rx),
+            ("catalytic_yield_rate", "molar_yield_rate", h2_rx),
+            ("overpotential", "voltage", overpot_rx),
+            ("mechanical_strength", "stress", strength_rx),
+            ("clinical_effect", "effect_ratio", clin_rx),
             ("capacity_retention_pct", "percent", ret_rx),
             ("endpoint_removal_pct", "percent", rem_rx),
             ("ml_score", "dimensionless", ml_rx),
@@ -531,10 +582,13 @@ class CommonFieldExtractor:
                 hit = rx.search(ref.text)
                 if not hit:
                     continue
-                # Guard: ignore if the matched clause itself says "omitted / not reported"
                 clause_start = max(0, hit.start() - 20)
                 clause_end = min(len(ref.text), hit.end() + 35)
-                if OMISSION_RX.search(ref.text[clause_start:clause_end]) and not re.search(r"reached|achieved|measured|retained|was\s+\d", ref.text[clause_start:hit.end()], re.I):
+                if OMISSION_RX.search(ref.text[clause_start:clause_end]) and not re.search(
+                    r"reached|achieved|measured|retained|exhibited|was\s+\d",
+                    ref.text[clause_start:hit.end()],
+                    re.I,
+                ):
                     continue
                 match metric_kind:
                     case "capacity_retention_pct" | "endpoint_removal_pct":
@@ -543,6 +597,10 @@ class CommonFieldExtractor:
                         metric_kind = f"ml_{hit.group(1).lower().replace('-', '_')}"
                         num_str, unit_str = hit.group(2), hit.group(3) or "score"
                         dim_kind = "percent" if unit_str == "%" else "dimensionless"
+                    case "clinical_effect":
+                        metric_kind = f"clinical_{hit.group(1).lower().replace(' ', '_')}"
+                        num_str, unit_str = hit.group(2), hit.group(3) or "ratio"
+                        dim_kind = "concentration" if hit.group(3) else "ratio"
                     case _:
                         num_str, unit_str = hit.group(1), hit.group(2)
                 display_val = f"{num_str} {unit_str}".strip() if unit_str != "%" else f"{num_str}%"
@@ -669,19 +727,20 @@ class CommonFieldExtractor:
                 return [cut_word_boundary(clause, 90)]
             return []
         subject = m.group(1).strip(" :;-")
-        # Split compound omissions like "catalyst loading and replicate count"
         raw_parts = re.split(r"\s+and\s+|,\s*(?:and\s+)?|、|以及", subject, flags=re.I)
         topics = [cut_word_boundary(p.strip(" ,;:"), 80) for p in raw_parts if len(p.strip()) >= 3]
         return topics or [cut_word_boundary(subject, 90)]
 
 
 class SixAxisComparabilityEngine:
-    """Runs 6-axis comparability precheck, equivalence subset partitioning and conflict reconciliation."""
+    """Runs 6-axis comparability precheck, equivalence subset partitioning, table/field auditing and reconciliation."""
 
     def audit_corpus(self, corpus: LoadedCorpus, anchor_index: VerbatimAnchorIndex) -> SynthesisBundle:
         extractor = CommonFieldExtractor(anchor_index)
         papers: list[PaperRecord] = []
+        filenames_by_doc: dict[str, str] = {}
         for mdoc in corpus.manifest:
+            filenames_by_doc[mdoc.source_document_id] = mdoc.filename
             if not mdoc.readable:
                 continue
             paras = corpus.paragraphs_by_doc.get(mdoc.source_document_id, [])
@@ -695,14 +754,47 @@ class SixAxisComparabilityEngine:
         ]
         subsets = self._partition_comparable_subsets(papers, pair_audits)
         pooling_decision = self._decide_pooling_policy(papers, pair_audits, subsets)
+        pooling_registry = self._build_pooling_registry(papers, pair_audits, subsets)
         conflicts = self._reconcile_conflicts(papers, pair_audits)
         cards = self._build_evidence_cards(papers)
+
+        # Tabular locator extraction, optional target-fields.json / workorder custom fields & cross-checks
+        tab_inspector = TabularInspector()
+        extracted_tables = tab_inspector.extract_tables(corpus.raw_text_by_doc, corpus.paragraphs_by_doc, filenames_by_doc)
+        field_matcher = TargetFieldMatcher()
+        custom_fields, tf_tab_conf, tf_val_conf = field_matcher.extract_requested_fields(
+            corpus.target_fields_specs, corpus.paragraphs, extracted_tables
+        )
+        corp_tab_conf, corp_val_conf = field_matcher.audit_corpus_tables(papers, extracted_tables)
+        table_conflicts = tf_tab_conf + corp_tab_conf
+        value_conflicts = tf_val_conf + corp_val_conf
 
         uncertainties = list(corpus.uncertainties)
         explicit_omissions: list[dict[str, Any]] = []
         for paper in papers:
             explicit_omissions.extend(paper.unreported_statements)
         uncertainties.extend(self._collect_matrix_uncertainties(corpus, papers, pair_audits))
+
+        for tc in table_conflicts:
+            uncertainties.append(
+                UncertaintyNote(
+                    kind="table_slot_conflict",
+                    item=f"{tc.get('source_document_id', '')}:{tc.get('table_id', '')}",
+                    detail=str(tc.get("detail") or "Divergent values detected in same table slot"),
+                    resolution="Retained all conflicting table values without arbitrary selection",
+                    documents=[str(tc["source_document_id"])] if tc.get("source_document_id") else [],
+                )
+            )
+        for vc in value_conflicts:
+            uncertainties.append(
+                UncertaintyNote(
+                    kind="text_vs_table_value_conflict",
+                    item=f"{vc.get('source_document_id', '')}:{vc.get('field_id', '')}",
+                    detail=f"Prose value ({vc.get('text_value')}) differs from table {vc.get('table_id')} value ({vc.get('table_value')})",
+                    resolution="Flagged prose-vs-table discrepancy in anomaly-report.json for verification",
+                    documents=[str(vc["source_document_id"])] if vc.get("source_document_id") else [],
+                )
+            )
 
         case_id = str(corpus.case_data.get("case_id") or corpus.workorder_data.get("case_id") or "unknown-case")
         question = str(
@@ -714,6 +806,13 @@ class SixAxisComparabilityEngine:
         multi_doc_required = self._is_multi_doc_required(corpus)
         status, status_reason = self._determine_status(corpus, papers, multi_doc_required)
         exec_summary = self._compose_executive_summary(papers, pair_audits, subsets, pooling_decision, status_reason)
+
+        coverage_info = CoverageAndAnchorBuilder.build_coverage(corpus.manifest, corpus.paragraphs_by_doc)
+        preserved_anchors = CoverageAndAnchorBuilder.extract_preserved_anchors(corpus.paragraphs, cap=36)
+        open_questions = CoverageAndAnchorBuilder.extract_open_questions(
+            corpus.task_text, str(corpus.case_data.get("task_instruction") or ""), str(corpus.workorder_data.get("question") or "")
+        )
+        wo_req_fields = [str(s.get("field_id") or s.get("name") or "") for s in corpus.target_fields_specs if s]
 
         return SynthesisBundle(
             case_id=case_id,
@@ -732,6 +831,15 @@ class SixAxisComparabilityEngine:
             status_reason=status_reason,
             multi_doc_required=multi_doc_required,
             explicit_unreported_conditions=explicit_omissions,
+            pooling_registry=pooling_registry,
+            extracted_tables=extracted_tables,
+            custom_target_fields=custom_fields,
+            table_conflicts=table_conflicts,
+            value_conflicts=value_conflicts,
+            preserved_anchors=preserved_anchors,
+            coverage_info=coverage_info,
+            open_questions=open_questions,
+            workorder_requested_fields=wo_req_fields,
         )
 
     @staticmethod
@@ -865,7 +973,6 @@ class SixAxisComparabilityEngine:
                 return AxisJudgment(axis, univ_dim, AxisVerdict.NONCOMPARABLE, da_txt, db_txt, f"Heterogeneous target substrates/dyes ({da_txt} vs {db_txt}); cross-substrate pooling prohibited.", anchors)
 
             case _:
-                # Axis 6: budget / experimental protocol, temperature, light, duration, dosage, replicates
                 return self._evaluate_budget_axis(axis, univ_dim, doc_a, doc_b)
 
     def _evaluate_budget_axis(self, axis: str, univ_dim: str, doc_a: PaperRecord, doc_b: PaperRecord) -> AxisJudgment:
@@ -884,6 +991,10 @@ class SixAxisComparabilityEngine:
         ta, tb = sa.get("temperature_c"), sb.get("temperature_c")
         if ta is not None and tb is not None and abs(ta - tb) > 5.0:
             mismatches.append(f"temperature ({ta}°C vs {tb}°C)")
+
+        pha, phb = sa.get("ph_value"), sb.get("ph_value")
+        if pha is not None and phb is not None and abs(pha - phb) > 0.5:
+            mismatches.append(f"pH ({pha} vs {phb})")
 
         da, db = sa.get("duration_min"), sb.get("duration_min")
         if da is not None and db is not None and abs(da - db) > 1.0:
@@ -939,7 +1050,6 @@ class SixAxisComparabilityEngine:
                     if nxt not in visited:
                         visited.add(nxt)
                         stack.append(nxt)
-            # Keep only cliques where every internal pair is mutually comparable
             comp.sort()
             if len(comp) >= 2 and all(b in adj[a] for a, b in itertools.combinations(comp, 2)):
                 subsets.append(comp)
@@ -948,6 +1058,65 @@ class SixAxisComparabilityEngine:
                     if b in adj[a]:
                         subsets.append([a, b])
         return subsets
+
+    @staticmethod
+    def _build_pooling_registry(
+        papers: list[PaperRecord],
+        audits: list[PairAudit],
+        subsets: list[list[str]],
+    ) -> list[PoolingRegistryEntry]:
+        subset_lookup: dict[str, str] = {}
+        for idx, group in enumerate(subsets, start=1):
+            sid = f"SUBSET-{idx:02d}"
+            for did in group:
+                subset_lookup[did] = sid
+
+        registry: list[PoolingRegistryEntry] = []
+        for paper in papers:
+            did = paper.source_document_id
+            rel_audits = [a for a in audits if did in (a.doc_a, a.doc_b)]
+            block_axes = sorted({ax for a in rel_audits for ax in a.blocking_axes})
+            caut_axes = sorted({ax for a in rel_audits for ax in a.caution_axes})
+            sid = subset_lookup.get(did)
+            if sid:
+                registry.append(
+                    PoolingRegistryEntry(
+                        source_document_id=did,
+                        disposition="included_in_comparable_subset",
+                        subset_id=sid,
+                        blocking_axes=block_axes,
+                        caution_axes=caut_axes,
+                        rationale=f"Passed all 6 comparability axes with peer(s) in {sid}.",
+                    )
+                )
+            elif len(papers) < 2:
+                registry.append(
+                    PoolingRegistryEntry(
+                        source_document_id=did,
+                        disposition="single_document_no_pooling",
+                        subset_id=None,
+                        blocking_axes=[],
+                        caution_axes=[],
+                        rationale="Single readable document; cross-study quantitative synthesis not applicable.",
+                    )
+                )
+            else:
+                reason = (
+                    f"Excluded from quantitative pooling due to blocking axes ({', '.join(block_axes)})"
+                    if block_axes
+                    else f"Held for qualitative comparison pending confirmation on ({', '.join(caut_axes) or 'protocol'})"
+                )
+                registry.append(
+                    PoolingRegistryEntry(
+                        source_document_id=did,
+                        disposition="excluded_from_quantitative_pooling",
+                        subset_id=None,
+                        blocking_axes=block_axes,
+                        caution_axes=caut_axes,
+                        rationale=reason + "; retained separately without pooling.",
+                    )
+                )
+        return registry
 
     @staticmethod
     def _decide_pooling_policy(
@@ -1120,7 +1289,6 @@ class SixAxisComparabilityEngine:
     ) -> list[UncertaintyNote]:
         notes: list[UncertaintyNote] = []
 
-        # 1. Single-document scope boundary (ensures Case 2 / single-doc cases always record honest limits)
         if len(papers) == 1:
             only_id = papers[0].source_document_id
             notes.append(
@@ -1133,7 +1301,6 @@ class SixAxisComparabilityEngine:
                 )
             )
 
-        # 2. Unattached Figure / Table references detected in text without attached data/image files
         if not corpus.attached_aux_files:
             for paper in papers:
                 raw = corpus.raw_text_by_doc.get(paper.source_document_id, "")
@@ -1150,7 +1317,6 @@ class SixAxisComparabilityEngine:
                         )
                     )
 
-        # 3. Every explicitly omitted / not-reported sub-condition (atomic retention!)
         for paper in papers:
             for stmt in paper.unreported_statements:
                 topic = str(stmt.get("topic") or "unreported_condition")
@@ -1179,10 +1345,9 @@ class SixAxisComparabilityEngine:
                     )
                 )
 
-        # 4. Implicit missing standard protocol parameters (e.g. pH / temperature / baseline control)
         if papers:
             missing_env: list[str] = []
-            if all(not re.search(r"\bpH\s*[=:~]?\s*\d", corpus.raw_text_by_doc.get(p.source_document_id, "")) for p in papers):
+            if all(p.signals.get("ph_value") is None for p in papers):
                 if any(p.signals.get("task_domain") in ("photocatalytic_pollutant_degradation", "adsorption_removal") for p in papers):
                     missing_env.append("solution pH")
             if all(p.signals.get("temperature_c") is None for p in papers):
@@ -1198,7 +1363,6 @@ class SixAxisComparabilityEngine:
                     )
                 )
 
-        # 5. Pairwise comparability gate blocks
         for audit in audits:
             if not audit.allow_quantitative_pooling:
                 notes.append(
@@ -1214,7 +1378,12 @@ class SixAxisComparabilityEngine:
 
     @staticmethod
     def _is_multi_doc_required(corpus: LoadedCorpus) -> bool:
-        wo_docs = corpus.workorder_data.get("documents") if isinstance(corpus.workorder_data, dict) else None
+        wo_docs = None
+        if isinstance(corpus.workorder_data, dict):
+            for key in ("documents", "papers", "corpus", "sources", "input_documents"):
+                if isinstance(corpus.workorder_data.get(key), list):
+                    wo_docs = corpus.workorder_data.get(key)
+                    break
         if isinstance(wo_docs, list) and len(wo_docs) >= 2:
             return True
         if corpus.workorder_path is not None:
