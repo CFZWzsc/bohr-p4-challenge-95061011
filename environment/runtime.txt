@@ -1,0 +1,2 @@
+python>=3.10
+# Pure Python standard library runtime; optional PDF text backends are imported lazily inside try/except guards.

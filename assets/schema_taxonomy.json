@@ -1,0 +1,28 @@
+{
+  "schema_version": "paper-conflict-arbiter/4.5",
+  "common_fields": [
+    {"id": "object_or_material", "purpose": "Primary catalyst, crystalline phase, electrode, scaffold, device, cohort, or model"},
+    {"id": "pollutant_or_target", "purpose": "Target dye, pollutant, chemical product, analyte, or evaluation dataset"},
+    {"id": "dataset_or_sample", "purpose": "Sample cohort, replicate count n, dataset split, or batch size"},
+    {"id": "method_and_protocol", "purpose": "Experimental reaction pathway, assay setup, or baseline method"},
+    {"id": "experimental_conditions_and_budget", "purpose": "Loading, concentration, electrolyte, potential, light source, temperature, pH, duration, compute budget"},
+    {"id": "metric_and_units", "purpose": "Primary quantitative KPI formula, exact SI/source unit, and dispersion statistic"},
+    {"id": "main_finding_and_limitations", "purpose": "Reported conclusion direction/magnitude plus explicit caveats or omissions"}
+  ],
+  "comparability_axes": ["task", "metric", "unit", "material", "pollutant", "budget"],
+  "pairwise_verdicts": [
+    "directly_comparable",
+    "conditionally_comparable_after_normalization",
+    "non_comparable_apples_to_oranges"
+  ],
+  "reporting_states": ["reported", "not_reported", "not_applicable", "ambiguous"],
+  "conflict_categories": [
+    "metric_unit_incommensurability",
+    "sample_material_heterogeneity",
+    "methodological_condition_gap",
+    "unreported_parameter_confounding",
+    "unresolved_empirical_contradiction",
+    "aligned_within_comparable_axes"
+  ],
+  "status_enum": ["answered", "insufficient_evidence", "input_error"]
+}

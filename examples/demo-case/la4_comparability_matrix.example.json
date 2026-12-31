@@ -1,0 +1,67 @@
+{
+  "executive_summary": "Within the six-axis aligned Cu/C2H4/0.1 M KHCO3/-1.0 V/60 min subgroup (CO2-CU-CUBE and CO2-CU-OD), oxide-derived Cu increases C2H4 Faradaic efficiency from 48.2% to 56.4%. CO2-AG-KOH is non-comparable and retained separately without pooling because catalyst (Ag), product (CO), electrolyte (1.0 M KOH), potential (-0.8 V), duration (180 min), and unit (mA/cm2) diverge.",
+  "pairwise_comparability": [
+    {
+      "doc_a": "CO2-CU-CUBE",
+      "doc_b": "CO2-CU-OD",
+      "verdict": "directly_comparable",
+      "axis_assessment": {
+        "task": "aligned",
+        "metric": "aligned",
+        "unit": "aligned",
+        "material": "aligned",
+        "pollutant": "aligned",
+        "budget": "aligned"
+      },
+      "normalization_applied_or_refused": "All six axes match directly (CO2RR to C2H4, FE %, 0.1 M KHCO3, -1.0 V vs RHE, 60 min, n=3); no conversion needed.",
+      "pooling_permitted": true
+    },
+    {
+      "doc_a": "CO2-CU-CUBE",
+      "doc_b": "CO2-AG-KOH",
+      "verdict": "non_comparable_apples_to_oranges",
+      "axis_assessment": {
+        "task": "aligned",
+        "metric": "divergent",
+        "unit": "divergent",
+        "material": "divergent",
+        "pollutant": "divergent",
+        "budget": "divergent"
+      },
+      "normalization_applied_or_refused": "Pooling refused: % FE for C2H4 on Cu in 0.1 M KHCO3 cannot be converted to mA/cm2 partial current density for CO on Ag in 1.0 M KOH.",
+      "pooling_permitted": false
+    }
+  ],
+  "conflict_attribution": [
+    {
+      "documents_compared": ["CO2-CU-CUBE", "CO2-AG-KOH"],
+      "consistency_status": "unattributable_conflict",
+      "driving_axes": ["metric", "unit", "material", "pollutant", "budget"],
+      "attribution_category": "metric_unit_incommensurability",
+      "condition_deltas": ["48.2% FE_C2H4 vs 91.5 mA/cm2 j_CO", "Cu in 0.1 M KHCO3 (-1.0 V, 60 min) vs Ag in 1.0 M KOH (-0.8 V, 180 min)"],
+      "explanation": "Headline magnitudes are incommensurable because selectivity (%) for ethylene on Cu under neutral bicarbonate cannot be pooled with partial current density (mA/cm2) for CO on Ag under alkaline flow conditions.",
+      "evidence": [
+        {"source_document_id": "CO2-CU-CUBE", "paragraph_id": "p003", "quote": "Cu-nanocube achieved 48.2% Faradaic efficiency toward C2H4 after 60 min"},
+        {"source_document_id": "CO2-AG-KOH", "paragraph_id": "p003", "quote": "Ag nanoparticle catalyst delivered 91.5 mA/cm2 partial current density for CO"}
+      ]
+    }
+  ],
+  "claims": [
+    {
+      "text": "Under matched 0.1 M KHCO3, -1.0 V vs RHE, and 60 min operation, oxide-derived Cu exceeds Cu-nanocube by 8.2 percentage points in C2H4 Faradaic efficiency.",
+      "kind": "inferred",
+      "evidence": [
+        {"source_document_id": "CO2-CU-CUBE", "paragraph_id": "p003", "quote": "Cu-nanocube achieved 48.2% Faradaic efficiency toward C2H4 after 60 min"},
+        {"source_document_id": "CO2-CU-OD", "paragraph_id": "p003", "quote": "Oxide-derived Cu achieved 56.4% Faradaic efficiency toward C2H4 after 60 min"}
+      ]
+    }
+  ],
+  "uncertainties": [
+    {
+      "kind": "unreported_replicates_and_stability",
+      "item": "CO2-AG-KOH",
+      "detail": "Replicate count and stability duration were explicitly omitted in CO2-AG-KOH.",
+      "resolution": "retained as not_reported with null values"
+    }
+  ]
+}

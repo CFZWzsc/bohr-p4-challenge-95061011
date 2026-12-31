@@ -1,22 +1,10 @@
 {
-  "case_id": "DEMO-SSE-COMPARE-01",
-  "question": "Can LLZO-PEO and LATP-PVDF solid-state electrolyte studies be quantitatively pooled on room-temperature ionic transport performance?",
-  "comparability_axes": [
-    "task",
-    "metric",
-    "units",
-    "material",
-    "pollutant",
-    "budget"
-  ],
+  "case_id": "DEMO-CO2RR-SYNTH-01",
+  "question": "Synthesize Cu-based CO2-to-ethylene electrocatalysts under 0.1 M KHCO3 while blocking pooling with alkaline Ag CO-production kinetics.",
+  "comparability_axes": ["task", "metric", "units", "material", "pollutant", "budget"],
   "documents": [
-    {
-      "source_document_id": "SSE-LLZO-2025A",
-      "filename": "study_alpha_llzo.md"
-    },
-    {
-      "source_document_id": "SSE-LATP-2025B",
-      "filename": "study_beta_latp.md"
-    }
+    {"source_document_id": "CO2-CU-CUBE", "filename": "paper_cu_co2_khco3.md"},
+    {"source_document_id": "CO2-CU-OD", "filename": "paper_cu_od_co2_khco3.md"},
+    {"source_document_id": "CO2-AG-KOH", "filename": "paper_ag_co_koh.md"}
   ]
 }

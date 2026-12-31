@@ -1,0 +1,36 @@
+{
+  "executive_summary": "Within the six-axis aligned Cu/C2H4/0.1 M KHCO3/-1.0 V/60 min subgroup (CO2-CU-CUBE and CO2-CU-OD), oxide-derived Cu increases C2H4 Faradaic efficiency from 48.2% to 56.4%. CO2-AG-KOH is non-comparable and retained separately without pooling because catalyst (Ag), product (CO), electrolyte (1.0 M KOH), potential (-0.8 V), duration (180 min), and unit (mA/cm2) diverge.",
+  "common_field_refinements": [],
+  "pairwise_comparability": [
+    {
+      "doc_a": "CO2-CU-CUBE",
+      "doc_b": "CO2-CU-OD",
+      "verdict": "directly_comparable",
+      "axis_assessment": {
+        "task": "aligned",
+        "metric": "aligned",
+        "unit": "aligned",
+        "material": "aligned",
+        "pollutant": "aligned",
+        "budget": "aligned"
+      },
+      "normalization_applied_or_refused": "All six axes match directly (CO2RR to C2H4, FE %, 0.1 M KHCO3, -1.0 V vs RHE, 60 min, n=3); no conversion needed.",
+      "pooling_permitted": true
+    },
+    {
+      "doc_a": "CO2-CU-CUBE",
+      "doc_b": "CO2-AG-KOH",
+      "verdict": "non_comparable_apples_to_oranges",
+      "axis_assessment": {
+        "task": "aligned",
+        "metric": "divergent",
+        "unit": "divergent",
+        "material": "divergent",
+        "pollutant": "divergent",
+        "budget": "divergent"
+      },
+      "normalization_applied_or_refused": "Pooling refused: % FE for C2H4 on Cu in 0.1 M KHCO3 cannot be converted to mA/cm2 partial current density for CO on Ag in 1.0 M KOH.",
+      "pooling_permitted": false
+    }
+  ]
+}

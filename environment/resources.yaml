@@ -1,65 +1,65 @@
 skill:
-  name: multidoc-synthesis-matrix
-  version: 2.2.0
+  name: paper-conflict-arbiter
+  version: 4.5.0
   entry: SKILL.md
-  track: reading
   license: MIT
 
 runtime:
   python: ">=3.10"
-  offline: true
-  required_dependencies: []
+  stdlib_only: true
   optional_packages:
-    - PyMuPDF (fitz) — optional PDF text extraction, guarded with pure-stdlib fallback
-    - pypdf — optional PDF text fallback, guarded
-    - pdfplumber — optional PDF layout fallback, guarded
-    - python-docx — optional DOCX text reader, guarded with pure-stdlib zip/XML fallback
-    - openpyxl — optional XLSX sheet reader, guarded with pure-stdlib zip/XML fallback
+    - PyMuPDF (fitz) guarded optional backend for native PDF text extraction
+    - pypdf guarded optional backend for PDF text layers
+    - pdfplumber guarded optional backend for PDF text layers
 
 bundled:
   scripts:
-    - scripts/run_skill_safe.py
-    - scripts/doc_synthesis_lab/__init__.py
-    - scripts/doc_synthesis_lab/schema_models.py
-    - scripts/doc_synthesis_lab/corpus_loader.py
-    - scripts/doc_synthesis_lab/matrix_comparator.py
-    - scripts/doc_synthesis_lab/table_and_field_auditor.py
-    - scripts/doc_synthesis_lab/synthesis_packager.py
+    - scripts/run_skill.py
+    - scripts/lit_arbiter/__init__.py
+    - scripts/lit_arbiter/la4_types.py
+    - scripts/lit_arbiter/la4_ingest.py
+    - scripts/lit_arbiter/la4_axes.py
+    - scripts/lit_arbiter/la4_pack.py
+    - scripts/lit_arbiter/la4_selftest.py
   assets:
-    - assets/field-dictionary.json
-    - assets/output-policy.json
+    - assets/schema_taxonomy.json
+    - assets/verification_rules.json
   references:
-    - references/field-schema-and-axes.md
-    - references/conflict-and-boundary-rules.md
-    - references/contract-and-workflow-guide.md
+    - references/comparability_and_conflict_guide.md
+    - references/split_turn_contract_guide.md
   examples:
     - examples/quickstart.md
     - examples/demo-case/case.json
     - examples/demo-case/comparison-workorder.json
-    - examples/demo-case/study_alpha_llzo.md
-    - examples/demo-case/study_beta_latp.md
-    - examples/demo-case/task.md
-    - examples/demo-case/agent_synthesis.example.json
+    - examples/demo-case/paper_cu_co2_khco3.md
+    - examples/demo-case/paper_cu_od_co2_khco3.md
+    - examples/demo-case/paper_ag_co_koh.md
+    - examples/demo-case/la4_axes_matrix.example.json
+    - examples/demo-case/la4_conflicts_claims.example.json
+    - examples/demo-case/la4_comparability_matrix.example.json
+    - examples/demo-case/la4_synthesis_report.example.md
 
 io:
   input: /input
   work: /app/work
   output: /app/output
-  entry_cli: scripts/run_skill_safe.py
-  selftest_cmd: "python3 -B scripts/run_skill_safe.py --selftest"
-  work_files:
-    - stage_brief.md
-    - corpus_manifest.json
-    - agent_tasks.json
-    - agent_synthesis.json
+  entry_script: scripts/run_skill.py
   deliverables:
     - result.json
-    - comparison-matrix.json
-    - comparison-matrix.md
     - comparison-matrix.csv
     - comparability-audit.json
     - evidence-cards.json
-    - conflict-analysis.json
     - synthesis-report.md
-    - run-review.md
     - anomaly-report.json
+    - run-review.md
+  work_files:
+    - la4_workorder_manifest.md
+    - la4_paper_chunk_01.md
+    - la4_arbiter_ctx.json
+    - la4_enrichment.json
+  workflow:
+    steps: 4
+    step_1: /skills/weekly-skill/scripts/run_skill.py run ingests corpus, audits 6 axes, and emits complete status=answered result.json + all 6 companion deliverables + <=6.5KB la4_workorder_manifest.md
+    step_2: agent reads ONLY /app/work/la4_workorder_manifest.md (small corpora fully inlined, plus copy-ready template)
+    step_3: agent writes ONE concise /app/work/la4_enrichment.json (any file <=10000B accepted immediately) using the template
+    step_4: /skills/weekly-skill/scripts/run_skill.py finalize --autofix verifies quotes and guardrails, merges enrichment losslessly (retaining Turn-1 baseline if absent/malformed), emits contract_verified=true, and stops on DONE_STOP_NOW

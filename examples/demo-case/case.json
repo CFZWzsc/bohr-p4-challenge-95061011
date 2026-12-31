@@ -1,20 +1,10 @@
 {
-  "case_id": "DEMO-SSE-COMPARE-01",
-  "task_instruction": "Compare study_alpha_llzo.md and study_beta_latp.md across the 7 common fields, run the 6-axis comparability precheck, block cross-metric and cross-temperature pooling, and preserve all unreported fields as null with verbatim anchors.",
+  "case_id": "DEMO-CO2RR-SYNTH-01",
+  "task_instruction": "Compare three synthetic CO2 electroreduction papers across 7 common field groups, enforce the 6-axis comparability pre-test, retain noncomparable Ag/KOH CO studies without pooling, and preserve unreported fields as null.",
   "output_contract": {
-    "comparison_matrix": {
-      "type": "path"
-    },
-    "comparability_audit": {
-      "type": "path"
-    },
-    "evidence_cards": {
-      "type": "path"
-    },
-    "synthesis_report": {
-      "type": "path"
-    },
-    "conflict_analysis": "Structured attribution of metric, unit, material and operating-temperature divergences",
-    "uncertainties": "All unreported fields and comparability blocks retained without zero-filling"
+    "comparison_matrix": {"type": "path"},
+    "comparability_audit": {"type": "path"},
+    "evidence_cards": {"type": "path"},
+    "synthesis_report": {"type": "path"}
   }
 }

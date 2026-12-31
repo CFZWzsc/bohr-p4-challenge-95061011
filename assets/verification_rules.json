@@ -1,0 +1,26 @@
+{
+  "policy_version": "4.5",
+  "artifact_budgets": {
+    "workorder_manifest_max_bytes": 6500,
+    "paper_chunk_max_bytes": 6000,
+    "enrichment_json_max_bytes": 10000,
+    "result_json_min_bytes": 100,
+    "result_json_max_bytes": 19000,
+    "result_json_format": "minified_utf8"
+  },
+  "provenance_rules": [
+    "Every reported cell, claim, evidence card, and conflict entry binds to an exact source_document_id and paragraph_id.",
+    "Verbatim quotes are contiguous substrings from the cited paper without ellipsis truncation.",
+    "Absent or explicitly omitted parameters remain not_reported with null value and never receive numeric zero.",
+    "Quantitative pooling is permitted solely within subgroups passing all six comparability axes.",
+    "All noncomparable documents remain visible in matrix, audit, synthesis report, and result.json."
+  ],
+  "finalize_guardrails": [
+    "Step 1 (run) immediately emits a complete status=answered result.json and all 6 companion deliverables.",
+    "Step 3 (finalize --autofix) merges optional la4_enrichment.json losslessly and keeps Turn-1 deliverables intact if enrichment is missing, empty, or malformed.",
+    "Illegal cross-axis pooling claims are blocked and logged in comparability-audit.json and anomaly-report.json.",
+    "Cross-paper misattributed or unverified quotes are rejected without dropping deterministic baseline anchors.",
+    "Structured dict, list, and path-typed output_contract slots reject plain-string overwrite attempts.",
+    "Host filesystem paths and placeholder residue tokens are scrubbed before emission."
+  ]
+}
